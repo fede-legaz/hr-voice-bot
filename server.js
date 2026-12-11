@@ -29616,6 +29616,43 @@ function smsInboundTwiml(msg) {
   return `<?xml version="1.0" encoding="UTF-8"?><Response><Message>${xmlEscapeAttr(msg)}</Message></Response>`;
 }
 
+const YESBOT_SUPPLIER_SMS_URL = String(
+  process.env.YESBOT_SUPPLIER_SMS_URL || "https://yesbot.us/api/public/supplier-sms"
+).trim();
+
+// Reenvía el SMS tal cual llegó de Twilio (mismo formulario y misma firma: YesBot la valida contra
+// la URL de este webhook). Devuelve true solo si YesBot dice que era de un proveedor.
+async function forwardSupplierSmsToYesbot(req) {
+  const signature = String(req.headers?.["x-twilio-signature"] || "").trim();
+  if (!YESBOT_SUPPLIER_SMS_URL || !signature || !req.body || typeof req.body !== "object") return false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const form = new URLSearchParams();
+    for (const [key, value] of Object.entries(req.body)) {
+      if (typeof value === "string") form.append(key, value);
+    }
+    const resp = await fetch(YESBOT_SUPPLIER_SMS_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "X-Twilio-Signature": signature,
+        "X-Yesbot-Forwarded": "1"
+      },
+      body: form.toString(),
+      signal: controller.signal
+    });
+    if (!resp.ok) return false;
+    const data = await resp.json().catch(() => null);
+    return data?.matched === true;
+  } catch (err) {
+    console.error("[sms-inbound] yesbot supplier forward failed", err?.message || err);
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function handleSmsInbound(req, res) {
   const from = normalizePhone(req.body?.From || "");
   const rawBody = req.body?.Body || "";
@@ -29633,6 +29670,16 @@ async function handleSmsInbound(req, res) {
 
   if (!from) {
     return res.type("text/xml").send(smsInboundTwiml("We could not read your number."));
+  }
+
+  // Proveedores (pedidos.yesbot.us): este número también manda pedidos por SMS. Si el que escribe
+  // es un proveedor, YesBot guarda la respuesta en el chat del pedido y acá no se procesa (para que
+  // un "yes"/"no" de un proveedor no dispare el callback ni el opt-out de candidatos).
+  // Un STOP/START suelto sigue el flujo normal. Ante cualquier error, sigue como siempre.
+  const isBareOptKeyword = tokens.length === 1 && (isStop || isStart);
+  if (!isBareOptKeyword && (await forwardSupplierSmsToYesbot(req))) {
+    console.log("[sms-inbound] supplier reply forwarded to yesbot", { from });
+    return res.type("text/xml").send(smsInboundTwiml(""));
   }
 
   const contact = await resolveSmsContactMeta({ phone: from });
