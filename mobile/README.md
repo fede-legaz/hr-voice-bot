@@ -13,7 +13,7 @@ npm ci
 npx eas-cli@latest build --platform ios --profile production --auto-submit
 ```
 
-La primera vez pide el Apple ID, la contraseña y el código que llega al teléfono. Decir que sí a todo lo que ofrece crear, también a la llave de avisos (push): sin ella la app anda, pero no llegan avisos. Al terminar aparece en TestFlight en unos minutos.
+La firma, la llave de avisos y la app en App Store Connect ya están creadas. Si pide el Apple ID, usa el que quedó guardado en la Mac; si Apple manda un código al teléfono, hay que escribirlo. Aparece en TestFlight unos minutos después de terminar.
 
 Para la ficha pública de la tienda, Apple pide además un usuario de prueba y una página con la política de privacidad. Para usarla el equipo alcanza con TestFlight.
 
