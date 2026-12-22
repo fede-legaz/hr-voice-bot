@@ -1,0 +1,522 @@
+"use strict";
+
+// Corre contra el server.js de verdad (ver arnes.js). Todos los datos son inventados.
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { after, before, beforeEach, test } = require("node:test");
+const { levantar } = require("./arnes");
+
+const HORA = 3600000;
+const DIA = 24 * HORA;
+const hace = (ms) => new Date(Date.now() - ms).toISOString();
+const dentro = (ms) => new Date(Date.now() + ms).toISOString();
+
+let s;
+before(async () => {
+  s = await levantar();
+});
+after(async () => {
+  await s?.cerrar();
+});
+
+let numero = 0;
+let jefa;
+beforeEach(async () => {
+  for (const table of [
+    "cvs", "calls", "sms_messages", "sms_opt_out", "sms_guard_overrides", "onboarding_docs",
+    "onboarding_profiles", "app_sessions", "users", "portal_pages", "call_recordings"
+  ]) {
+    await s.db.query(`DELETE FROM ${table}`);
+  }
+  s.salidas.length = 0;
+  s.expoContesta(null);
+  numero += 1;
+  jefa = { id: `jefa${numero}`, email: `jefa${numero}@prueba.test` };
+  await s.usuario({ ...jefa, role: "admin" });
+});
+
+const avisos = () => s.salidas.filter((out) => out.url.includes("exp.host")).flatMap((out) => JSON.parse(out.body));
+const twilio = (kind) => s.salidas.filter((out) => out.url.endsWith(`/${kind}.json`));
+const telefono = (id) => `ExponentPushToken[${String(id).padEnd(22, "x")}]`;
+const enQuince = () => new Promise((resolve) => setTimeout(resolve, 400));
+
+async function encargado(brands, role = "interviewer") {
+  numero += 1;
+  const user = { id: `u${numero}`, email: `u${numero}@prueba.test` };
+  await s.usuario({ ...user, role, brands });
+  return { ...user, token: await s.entrar(user.email) };
+}
+
+async function smsDe(phone, body) {
+  return s.pedir("POST", "/twilio/sms/inbound", { body: { From: phone, Body: body } });
+}
+
+// ---- Sesiones ----
+
+test("la sesión sobrevive a una publicación", async () => {
+  const token = await s.entrar(jefa.email);
+  await s.publicar();
+  const me = await s.pedir("GET", "/app/me", { token });
+  assert.equal(me.status, 200);
+  assert.equal(me.json.user.email, jefa.email);
+});
+
+test("correo que no existe y clave equivocada contestan igual, y a los 8 intentos frena", async () => {
+  const mal = await s.pedir("POST", "/app/login", { body: { email: jefa.email, password: "no" } });
+  const nadie = await s.pedir("POST", "/app/login", { body: { email: `x${numero}@prueba.test`, password: "no" } });
+  assert.equal(mal.status, 401);
+  assert.deepEqual([mal.status, mal.raw], [nadie.status, nadie.raw]);
+  for (let i = 0; i < 7; i += 1) await s.pedir("POST", "/app/login", { body: { email: jefa.email, password: "no" } });
+  const frenado = await s.pedir("POST", "/app/login", { body: { email: jefa.email, password: "clave-de-prueba" } });
+  assert.equal(frenado.status, 429);
+  assert.ok(frenado.json.retry_after_ms > 0);
+});
+
+test("el token no queda escrito en la base", async () => {
+  const token = await s.entrar(jefa.email);
+  const { rows } = await s.db.query("SELECT * FROM app_sessions");
+  assert.equal(rows.length, 1);
+  assert.ok(!JSON.stringify(rows).includes(token));
+});
+
+test("cambiar la clave, desactivar o borrar a la persona cierra la sesión", async () => {
+  const a = await encargado([]);
+  await s.cambiarClave(a.id, "otra-clave");
+  assert.equal((await s.pedir("GET", "/app/me", { token: a.token })).status, 401);
+
+  const b = await encargado([]);
+  await s.db.query("UPDATE users SET active = FALSE WHERE id = $1", [b.id]);
+  assert.equal((await s.pedir("GET", "/app/me", { token: b.token })).status, 401);
+  assert.equal((await s.pedir("POST", "/app/login", { body: { email: b.email, password: "clave-de-prueba" } })).json.error, "inactive_user");
+
+  const c = await encargado([]);
+  await s.db.query("DELETE FROM users WHERE id = $1", [c.id]);
+  assert.equal((await s.pedir("GET", "/app/me", { token: c.token })).status, 401);
+});
+
+test("un cambio de permisos o de locales vale en el momento", async () => {
+  const a = await encargado(["yes_71"]);
+  await s.db.query("UPDATE users SET role = 'viewer', allowed_brands = '{campo}' WHERE id = $1", [a.id]);
+  const me = await s.pedir("GET", "/app/me", { token: a.token });
+  assert.equal(me.json.user.role, "viewer");
+  assert.equal(me.json.permissions.cvs_write, false);
+  assert.deepEqual(me.json.brands.map((brand) => brand.key), ["campo"]);
+});
+
+test("si la base no responde es 503, nunca una sesión cerrada", async () => {
+  const token = await s.entrar(jefa.email);
+  await s.cortarBase();
+  try {
+    assert.equal((await s.pedir("GET", "/app/me", { token })).status, 503);
+    assert.equal((await s.pedir("POST", "/app/login", { body: { email: jefa.email, password: "clave-de-prueba" } })).status, 503);
+  } finally {
+    await s.volverBase();
+  }
+  const vuelta = await s.until(async () => {
+    const resp = await s.pedir("GET", "/app/me", { token });
+    return resp.status === 200 && resp;
+  }, "que vuelva la base");
+  assert.equal(vuelta.json.user.email, jefa.email);
+});
+
+test("salir cierra la sesión", async () => {
+  const token = await s.entrar(jefa.email);
+  assert.equal((await s.pedir("POST", "/app/logout", { token })).status, 200);
+  assert.equal((await s.pedir("GET", "/app/me", { token })).status, 401);
+});
+
+// ---- La puerta ----
+
+test("un token de la app no abre el resto del panel, y el panel sigue igual", async () => {
+  const token = await s.entrar(jefa.email);
+  for (const ruta of ["/admin/users", "/admin/config", "/admin/cv", "/admin/calls", "/ADMIN/users", "/admin/onboarding/list"]) {
+    const resp = await s.pedir("GET", ruta, { token });
+    assert.equal(resp.status, 403, ruta);
+    assert.equal(resp.json.error, "not_available_in_app");
+  }
+  // Por la dirección tampoco: quedaría guardado en registros e historiales.
+  assert.equal((await s.pedir("POST", `/admin/cv/status?token=${token}`, { body: { ids: ["x"], decision: "hired" } })).status, 401);
+  assert.equal((await s.pedir("GET", "/app/today")).status, 401);
+
+  const web = await s.pedir("POST", "/admin/login", { body: { email: jefa.email, password: "clave-de-prueba" } });
+  assert.equal(web.status, 200);
+  for (const ruta of ["/admin/users", "/admin/cv", "/admin/calls", "/admin/me"]) {
+    assert.equal((await s.pedir("GET", ruta, { token: web.json.token })).status, 200, ruta);
+  }
+  assert.equal((await s.pedir("GET", "/admin/ui")).status, 200);
+});
+
+test("quien ve un solo local no ve ni toca a nadie de otro", async () => {
+  await s.cv({ id: "mio" });
+  await s.cv({ id: "ajeno", brand: "campo", brand_key: "campo", phone: "+13055550122" });
+  await s.llamada({ call_sid: "CAajena", cv_id: "ajeno", brand: "campo", brand_key: "campo", score: 80, phone: "+13055550122" });
+  await s.sms({ id: "m1", phone: "+13055550122", brand: "campo", cv_id: "ajeno", body: "secreto ajeno" });
+  await s.db.query("INSERT INTO onboarding_profiles (id, cv_id, name, brand, phone) VALUES ('ob', 'ajeno', 'Otra', 'campo', '+13055550122')");
+  const { token } = await encargado(["yes_71"]);
+
+  const lista = await s.pedir("GET", "/app/people", { token });
+  assert.deepEqual(lista.json.people.map((p) => p.id), ["mio"]);
+  assert.equal((await s.pedir("GET", "/app/people?brand=campo", { token })).status, 403);
+  assert.equal((await s.pedir("GET", "/app/people/ajeno", { token })).status, 404);
+  assert.deepEqual((await s.pedir("GET", "/app/conversations", { token })).json.items, []);
+  assert.deepEqual((await s.pedir("GET", "/app/onboarding", { token })).json.items, []);
+  assert.equal((await s.pedir("GET", "/app/onboarding/ob", { token })).status, 404);
+  assert.equal((await s.pedir("GET", "/app/today", { token })).raw.includes("ajen"), false);
+
+  const intentos = [
+    ["POST", "/app/people/ajeno/call", {}],
+    ["POST", "/app/people/ajeno/onboarding", {}],
+    ["POST", "/admin/cv/status", { ids: ["mio", "ajeno"], decision: "declined" }],
+    ["POST", "/admin/cv/status", { id: "ajeno", decision: "declined" }],
+    ["POST", "/admin/cv/status", { ids: [["ajeno"]], decision: "declined" }],
+    ["POST", "/admin/cv/ajeno/trial", { trial_at: dentro(DIA) }],
+    ["POST", "/admin/cv/mio/trial", { trial_at: dentro(DIA), ids: ["ajeno"] }],
+    ["POST", "/admin/cv/ajeno/scheduled-call", { scheduled_call_at: dentro(DIA) }],
+    ["POST", "/admin/cv/ajeno/trial-review", { status: "hired" }],
+    ["POST", "/admin/calls/CAajena/notes", { notes: "x" }],
+    ["GET", "/admin/calls/CAajena/audio"],
+    ["POST", "/admin/onboarding/ob/send-sms", {}],
+    ["POST", "/admin/onboarding/ob/hire", {}],
+    ["GET", "/admin/messages/thread?phone=%2B13055550122"],
+    // Un candidato propio junto con un teléfono ajeno: así se podría leer la charla del otro.
+    ["GET", "/admin/messages/thread?cv_id=mio&phone=%2B13055550122"],
+    ["POST", "/admin/messages/send", { to: "+13055550122", cv_id: "mio", body: "hola" }]
+  ];
+  for (const [method, ruta, body] of intentos) {
+    const resp = await s.pedir(method, ruta, { token, body });
+    assert.ok([400, 403, 404].includes(resp.status), `${method} ${ruta} contestó ${resp.status}`);
+    assert.ok(!resp.raw.includes("secreto"), ruta);
+  }
+  assert.equal(s.salidas.length, 0, "no tenía que salir ninguna llamada ni SMS");
+  const { rows } = await s.db.query("SELECT decision, trial_at, scheduled_call_at FROM cvs WHERE id = 'ajeno'");
+  assert.deepEqual(rows[0], { decision: "", trial_at: null, scheduled_call_at: null });
+  const mio = await s.db.query("SELECT decision FROM cvs WHERE id = 'mio'");
+  assert.equal(mio.rows[0].decision, "");
+});
+
+test("quien solo mira no puede llamar, decidir, escribir ni ver ingresos", async () => {
+  await s.cv({ id: "c1" });
+  await s.llamada({ call_sid: "CA1", cv_id: "c1", score: 70 });
+  const { token } = await encargado([], "viewer");
+  assert.equal((await s.pedir("GET", "/app/people/c1", { token })).status, 200);
+  const hoy = await s.pedir("GET", "/app/today", { token });
+  assert.equal(hoy.status, 200);
+  assert.equal(hoy.json.ingresos, null);
+  for (const [method, ruta, body] of [
+    ["POST", "/app/people/c1/call", {}],
+    ["POST", "/app/people/c1/onboarding", {}],
+    ["GET", "/app/onboarding"],
+    ["POST", "/admin/cv/status", { ids: ["c1"], decision: "hired" }],
+    ["POST", "/admin/cv/c1/trial", { trial_at: dentro(DIA) }],
+    ["POST", "/admin/calls/CA1/notes", { notes: "x" }],
+    ["GET", "/admin/calls/CA1/audio"],
+    ["POST", "/admin/messages/send", { to: "+13055550111", body: "hola" }]
+  ]) {
+    assert.equal((await s.pedir(method, ruta, { token, body })).status, 403, ruta);
+  }
+  assert.equal(s.salidas.length, 0);
+});
+
+// ---- Personas ----
+
+test("junta las postulaciones repetidas y separa por etapa", async () => {
+  await s.cv({ id: "v1", created_at: hace(9 * DIA), decision: "maybe" });
+  await s.cv({ id: "v2", created_at: hace(2 * DIA) });
+  await s.cv({ id: "otro-puesto", role: "Cook", role_key: "cook" });
+  await s.cv({ id: "nadie", applicant: "Nadie Atiende", phone: "+13055550133" });
+  await s.llamada({ call_sid: "CA1", cv_id: "nadie", phone: "+13055550133", outcome: "NO_ANSWER" });
+  await s.cv({ id: "buena", applicant: "Buena Charla", phone: "+13055550144" });
+  await s.llamada({ call_sid: "CA2", cv_id: "buena", phone: "+13055550144", score: 88, recommendation: "advance", created_at: hace(2 * HORA) });
+  await s.llamada({ call_sid: "CA3", cv_id: "buena", phone: "+13055550144", outcome: "NO_ANSWER", created_at: hace(HORA) });
+  const token = await s.entrar(jefa.email);
+
+  const { json } = await s.pedir("GET", "/app/people", { token });
+  assert.equal(json.total, 4);
+  const repetida = json.people.find((p) => p.id === "v2");
+  assert.deepEqual([repetida.ids, repetida.times_applied, repetida.stage], [["v2", "v1"], 2, "indeciso"]);
+  assert.equal(repetida.source_name, "Indeed");
+  assert.equal(json.people.find((p) => p.id === "nadie").last_outcome, "No contestó");
+  // Una llamada perdida después de una buena entrevista no la borra.
+  const buena = json.people.find((p) => p.id === "buena");
+  assert.deepEqual([buena.stage, buena.score, buena.recommendation, buena.calls], ["entrevistado", 88, "advance", 2]);
+  assert.deepEqual(
+    [json.counts.nuevo, json.counts.no_contesto, json.counts.entrevistado, json.counts.indeciso, json.counts.todos],
+    [1, 1, 1, 1, 4]
+  );
+
+  assert.deepEqual((await s.pedir("GET", "/app/people?filter=no_contesto", { token })).json.people.map((p) => p.id), ["nadie"]);
+  assert.deepEqual((await s.pedir("GET", "/app/people?q=buena", { token })).json.people.map((p) => p.id), ["buena"]);
+  assert.deepEqual((await s.pedir("GET", "/app/people?q=555-0133", { token })).json.people.map((p) => p.id), ["nadie"]);
+  assert.equal((await s.pedir("GET", "/app/people?q=%25", { token })).json.total, 0);
+
+  // Desde la postulación vieja se llega a la misma persona.
+  assert.equal((await s.pedir("GET", "/app/people/v1", { token })).json.person.id, "v2");
+});
+
+test("la lista viene de a 30", async () => {
+  for (let i = 0; i < 35; i += 1) await s.cv({ id: `p${i}`, phone: `+1305555${1000 + i}`, created_at: hace(i * 60000) });
+  const token = await s.entrar(jefa.email);
+  const una = (await s.pedir("GET", "/app/people", { token })).json;
+  const dos = (await s.pedir("GET", `/app/people?offset=${una.next_offset}`, { token })).json;
+  assert.deepEqual([una.people.length, una.next_offset, dos.people.length, dos.next_offset], [30, 30, 5, null]);
+  assert.equal(new Set([...una.people, ...dos.people].map((p) => p.id)).size, 35);
+});
+
+test("la ficha trae la entrevista completa y el audio se escucha con la sesión", async () => {
+  await s.cv({ id: "c1", cv_url: "/uploads/cv.pdf", cv_text: "Trabajó en un bar" });
+  await s.llamada({ call_sid: "CA1", cv_id: "c1", score: 91, summary: "Muy buena", warmth: 9, fluency: 8, audio_url: "db:CA1", notes: "llamar de tarde" });
+  await s.db.query("INSERT INTO call_recordings (call_sid, content_type, audio_data) VALUES ('CA1', 'audio/mpeg', $1)", [Buffer.from("audio-inventado")]);
+  const token = await s.entrar(jefa.email);
+  const { person } = (await s.pedir("GET", "/app/people/c1", { token })).json;
+  assert.match(person.cv_url, /^http.*\/uploads\/cv\.pdf$/);
+  assert.equal(person.cv_text, "Trabajó en un bar");
+  const [entrevista] = person.interviews;
+  assert.deepEqual([entrevista.score, entrevista.summary, entrevista.has_audio, entrevista.notes], [91, "Muy buena", true, "llamar de tarde"]);
+  const audio = await s.pedir("GET", "/admin/calls/CA1/audio", { token });
+  assert.deepEqual([audio.status, audio.raw], [200, "audio-inventado"]);
+  await s.pedir("POST", "/admin/calls/CA1/notes", { token, body: { notes: "mejor de mañana" } });
+  assert.equal((await s.pedir("GET", "/app/people/c1", { token })).json.person.interviews[0].notes, "mejor de mañana");
+});
+
+test("la llamada programada usa la postulación que tiene datos, y el local sin nombre se lee bien", async () => {
+  await s.cv({ id: "con-datos", created_at: hace(DIA), brand: "campo", brand_key: "campo" });
+  await s.cv({ id: "vacia", cv_text: "", brand: "campo", brand_key: "campo" });
+  const token = await s.entrar(jefa.email);
+  const { person } = (await s.pedir("GET", "/app/people/vacia", { token })).json;
+  assert.deepEqual([person.id, person.call_id, person.brand_name], ["vacia", "con-datos", "Campo"]);
+  const cuando = dentro(DIA);
+  await s.pedir("POST", "/admin/cv/con-datos/scheduled-call", { token, body: { scheduled_call_at: cuando, ids: ["con-datos"] } });
+  const { rows } = await s.db.query("SELECT id FROM cvs WHERE scheduled_call_at IS NOT NULL");
+  assert.deepEqual(rows, [{ id: "con-datos" }]);
+  assert.equal(new Date((await s.pedir("GET", "/app/people/vacia", { token })).json.person.scheduled_call_at).toISOString(), cuando);
+});
+
+test("el servidor manda todos los campos que la app espera", async () => {
+  // Lee los tipos de la app: si alguien agrega o cambia un campo de un solo lado, se nota acá.
+  const tipos = fs.readFileSync(path.join(__dirname, "../../mobile/src/lib/types.ts"), "utf8");
+  const campos = (tipo) => {
+    const cuerpo = tipos.split(`export type ${tipo} = `)[1].split("\n};")[0];
+    return [...cuerpo.matchAll(/^ {2}(\w+): /gm)].map((m) => m[1]);
+  };
+  const estan = (tipo, objeto) => {
+    const lista = campos(tipo);
+    assert.ok(lista.length > 2, `no se leyó ${tipo}`);
+    assert.deepEqual(lista.filter((campo) => !(campo in objeto)), [], tipo);
+  };
+  await s.cv({ id: "c1", trial_at: dentro(DIA) });
+  await s.llamada({ call_sid: "CA1", cv_id: "c1", score: 80 });
+  await s.sms({ id: "m1", cv_id: "c1", body: "Hola" });
+  const token = await s.entrar(jefa.email);
+  const pedir = async (ruta) => (await s.pedir("GET", ruta, { token })).json;
+  await s.pedir("POST", "/app/people/c1/onboarding", { token, body: { type: "w2" } });
+  estan("Me", await pedir("/app/me"));
+  const { people, ...pagina } = await pedir("/app/people");
+  estan("People", { people, ...pagina });
+  estan("Person", people[0]);
+  const { person } = await pedir("/app/people/c1");
+  estan("Person", person);
+  estan("FullPerson", { ...person });
+  estan("Interview", person.interviews[0]);
+  estan("Conversation", (await pedir("/app/conversations")).items[0]);
+  const hilo = await pedir("/admin/messages/thread?phone=%2B13055550111");
+  estan("Thread", hilo);
+  estan("Message", hilo.messages[0]);
+  estan("Onboarding", (await pedir("/app/onboarding")).items[0]);
+  estan("Today", await pedir("/app/today"));
+  for (const filtro of ["todos", "prueba", "entrevistado"]) assert.equal(typeof pagina.counts[filtro], "number");
+});
+
+test("decidir marca todas las postulaciones de la persona", async () => {
+  await s.cv({ id: "v1", created_at: hace(DIA) });
+  await s.cv({ id: "v2" });
+  const token = await s.entrar(jefa.email);
+  const [{ ids }] = (await s.pedir("GET", "/app/people", { token })).json.people;
+  assert.equal((await s.pedir("POST", "/admin/cv/status", { token, body: { ids, decision: "approved" } })).status, 200);
+  const { rows } = await s.db.query("SELECT DISTINCT decision FROM cvs");
+  assert.deepEqual(rows, [{ decision: "approved" }]);
+});
+
+// ---- Llamar, programar y prueba ----
+
+test("llamar llama una sola vez aunque toquen dos, y borra la llamada programada", async () => {
+  await s.cv({ id: "c1", scheduled_call_at: dentro(HORA) });
+  const token = await s.entrar(jefa.email);
+  const dos = await Promise.all([1, 2].map(() => s.pedir("POST", "/app/people/c1/call", { token, body: {} })));
+  assert.deepEqual(dos.map((r) => r.status).sort(), [200, 409]);
+  assert.equal(twilio("Calls").length, 1);
+  assert.equal(new URLSearchParams(twilio("Calls")[0].body).get("To"), "+13055550111");
+  const { rows } = await s.db.query("SELECT scheduled_call_at FROM cvs");
+  assert.equal(rows[0].scheduled_call_at, null);
+  const tercera = await s.pedir("POST", "/app/people/c1/call", { token, body: {} });
+  assert.deepEqual([tercera.status, tercera.json.error], [409, "call_in_progress"]);
+});
+
+test("sin teléfono o sin datos no llama y dice por qué", async () => {
+  await s.cv({ id: "sin-tel", phone: "" });
+  await s.cv({ id: "sin-cv", phone: "+13055550155", cv_text: "" });
+  const token = await s.entrar(jefa.email);
+  assert.equal((await s.pedir("POST", "/app/people/sin-tel/call", { token, body: {} })).json.error, "missing_phone");
+  assert.equal((await s.pedir("POST", "/app/people/sin-cv/call", { token, body: {} })).json.error, "missing_cv_text");
+  assert.equal(s.salidas.length, 0);
+});
+
+test("agendar la prueba le manda un solo SMS y después pide decidir", async () => {
+  await s.cv({ id: "v1", created_at: hace(DIA) });
+  await s.cv({ id: "v2" });
+  const token = await s.entrar(jefa.email);
+  const cuando = dentro(2 * DIA);
+  const resp = await s.pedir("POST", "/admin/cv/v2/trial", { token, body: { trial_at: cuando, ids: ["v2"] } });
+  assert.equal(resp.json.notifications.candidate_sent, 1);
+  assert.equal(twilio("Messages").filter((out) => new URLSearchParams(out.body).get("To") === "+13055550111").length, 1);
+  let { person } = (await s.pedir("GET", "/app/people/v1", { token })).json;
+  assert.deepEqual([person.trial_state, new Date(person.trial_at).toISOString()], ["agendada", cuando]);
+  assert.equal((await s.pedir("GET", "/app/people?filter=prueba", { token })).json.total, 1);
+
+  await s.db.query("UPDATE cvs SET trial_at = $1, trial_follow_up_at = $2 WHERE id = 'v2'", [hace(2 * DIA), hace(DIA)]);
+  assert.equal((await s.pedir("GET", "/app/today", { token })).json.pruebas_por_decidir.total, 1);
+  await s.pedir("POST", "/admin/cv/v2/trial-review", { token, body: { status: "pending", ids: ["v2", "v1"] } });
+  assert.equal((await s.pedir("GET", "/app/today", { token })).json.pruebas_por_decidir.total, 0);
+  await s.pedir("POST", "/admin/cv/v2/trial-review", { token, body: { status: "hired", ids: ["v2", "v1"] } });
+  ({ person } = (await s.pedir("GET", "/app/people/v2", { token })).json);
+  assert.deepEqual([person.stage, person.trial_state], ["contratado", "cerrada"]);
+});
+
+// ---- Hoy y mensajes ----
+
+test("Hoy junta lo pendiente y deja afuera lo viejo y lo resuelto", async () => {
+  await s.cv({ id: "nuevo", applicant: "Nueva Reciente" });
+  await s.cv({ id: "viejo", phone: "+13055550160", created_at: hace(40 * DIA) });
+  await s.cv({ id: "resuelto", phone: "+13055550161", decision: "declined" });
+  await s.cv({ id: "charlada", phone: "+13055550162", brand: "campo", brand_key: "campo" });
+  await s.llamada({ call_sid: "CA1", cv_id: "charlada", phone: "+13055550162", brand: "campo", brand_key: "campo", score: 77 });
+  await s.sms({ id: "m1", phone: "+13055550162", brand: "campo", cv_id: "charlada", body: "¿A qué hora voy?" });
+  const token = await s.entrar(jefa.email);
+  const { json } = await s.pedir("GET", "/app/today", { token });
+  assert.deepEqual(json.nuevos.people.map((p) => p.id), ["nuevo"]);
+  assert.deepEqual(json.entrevistas.people.map((p) => p.id), ["charlada"]);
+  assert.equal(json.mensajes.total, 1);
+  assert.equal(json.week.length, 7);
+  assert.equal(json.week[6].count, 3);
+  assert.deepEqual(json.stores.map((store) => store.brand_key).sort(), ["campo", "yes_71"]);
+});
+
+test("contestar un mensaje lo saca de pendientes", async () => {
+  await s.cv({ id: "c1" });
+  await s.sms({ id: "m1", cv_id: "c1", created_at: hace(HORA), body: "Hola, ¿sigue el puesto?" });
+  const token = await s.entrar(jefa.email);
+  assert.equal((await s.pedir("GET", "/app/conversations", { token })).json.items[0].waiting, true);
+  const envio = await s.pedir("POST", "/admin/messages/send", { token, body: { to: "+13055550111", body: "¡Sí! ¿Podés mañana?" } });
+  assert.equal(envio.status, 200);
+  assert.equal(new URLSearchParams(twilio("Messages")[0].body).get("Body"), "¡Sí! ¿Podés mañana?");
+  const [charla] = (await s.pedir("GET", "/app/conversations", { token })).json.items;
+  assert.deepEqual([charla.waiting, charla.inbound, charla.person_id], [false, false, "c1"]);
+  const hilo = (await s.pedir("GET", "/admin/messages/thread?phone=%2B13055550111", { token })).json;
+  assert.deepEqual(hilo.messages.map((m) => m.direction), ["inbound", "outbound"]);
+});
+
+// ---- Ingresos ----
+
+test("los ingresos dicen qué papeles faltan sin mostrar lo que tienen adentro", async () => {
+  await s.cv({ id: "c1", applicant: "Ingreso Inventado" });
+  const token = await s.entrar(jefa.email);
+  const alta = await s.pedir("POST", "/app/people/c1/onboarding", { token, body: { type: "w2" } });
+  assert.equal(alta.status, 200);
+  const id = alta.json.onboarding_id;
+  await s.db.query(
+    "INSERT INTO onboarding_docs (id, profile_id, doc_type, doc_data) VALUES ('d1', $1, 'w4', $2)",
+    [id, JSON.stringify({ ssn: "000-00-0000" })]
+  );
+  const lista = await s.pedir("GET", "/app/onboarding", { token });
+  const [item] = lista.json.items;
+  assert.deepEqual([item.name, item.brand_key, item.status, item.done], ["Ingreso Inventado", "yes_71", "faltan", 1]);
+  assert.equal(item.papers.find((paper) => paper.key === "w4").done, true);
+  assert.equal(item.papers.find((paper) => paper.key === "i9").done, false);
+  assert.ok(!lista.raw.includes("000-00-0000"));
+  assert.equal((await s.pedir("GET", "/app/people/c1", { token })).json.person.onboarding_id, id);
+  assert.equal((await s.pedir("GET", "/app/today", { token })).json.ingresos.total, 1);
+
+  const link = await s.pedir("POST", `/admin/onboarding/${id}/send-sms`, { token, body: {} });
+  assert.equal(link.status, 200);
+  assert.ok((await s.pedir("GET", `/app/onboarding/${id}`, { token })).json.item.link_sent_at);
+});
+
+// ---- Avisos ----
+
+test("avisa a cada teléfono solo lo de sus locales, sin necesitar los avisos web", async () => {
+  await s.cv({ id: "c1", applicant: "Quien Escribe" });
+  const admin = await s.entrar(jefa.email);
+  const dueño = await encargado(["yes_71"]);
+  const otro = await encargado(["campo"]);
+  const mudo = await encargado(["yes_71"]);
+  await s.pedir("POST", "/app/push", { token: admin, body: { token: telefono("admin") } });
+  await s.pedir("POST", "/app/push", { token: dueño.token, body: { token: telefono("dueno") } });
+  await s.pedir("POST", "/app/push", { token: otro.token, body: { token: telefono("otro") } });
+  await s.pedir("POST", "/app/push", { token: mudo.token, body: { token: telefono("mudo") } });
+  await s.pedir("PUT", "/app/push/prefs", { token: mudo.token, body: { prefs: { messages: false } } });
+
+  await smsDe("+13055550111", "¿Me confirman el horario?");
+  await s.until(() => avisos().length >= 2, "avisos del mensaje");
+  await enQuince();
+  assert.deepEqual(avisos().map((m) => m.to).sort(), [telefono("admin"), telefono("dueno")]);
+  assert.deepEqual([avisos()[0].title, avisos()[0].body], ["Quien Escribe", "¿Me confirman el horario?"]);
+  assert.deepEqual(avisos()[0].data, { phone: "+13055550111", person_id: "c1", kind: "messages" });
+
+  // Un número que no es de nadie: solo se enteran los que ven todos los locales.
+  s.salidas.length = 0;
+  await smsDe("+13055550199", "Hola, busco trabajo");
+  await s.until(() => avisos().length >= 1, "aviso de número desconocido");
+  await enQuince();
+  assert.deepEqual(avisos().map((m) => m.to), [telefono("admin")]);
+});
+
+test("una postulación nueva avisa y abre a esa persona", async () => {
+  await s.db.query("INSERT INTO portal_pages (id, slug, brand, role, content, fields) VALUES ('pg', 'prueba', 'yes_71', 'Front / Cashier', '{}', '{}')");
+  const token = await s.entrar(jefa.email);
+  await s.pedir("POST", "/app/push", { token, body: { token: telefono("admin") } });
+  const envio = await s.pedir("POST", "/apply/prueba/submit", {
+    body: { name: "Postulante Inventada", email: "p@prueba.test", phone: "+13055550170", role: "Front / Cashier", consent: true }
+  });
+  assert.equal(envio.status, 200, envio.raw);
+  await s.until(() => avisos().length === 1, "aviso de postulación");
+  const [aviso] = avisos();
+  assert.equal(aviso.title, "Nueva postulación");
+  assert.match(aviso.body, /^Postulante Inventada · /);
+  assert.ok(!aviso.body.includes("5550170"), "el teléfono no va en la pantalla bloqueada");
+  const persona = await s.until(async () => {
+    const resp = await s.pedir("GET", `/app/people/${aviso.data.person_id}`, { token });
+    return resp.status === 200 && resp.json.person;
+  }, "la persona del aviso");
+  assert.equal(persona.name, "Postulante Inventada");
+});
+
+test("no avisa a sesiones cerradas, claves cambiadas ni al que estaba antes en el teléfono", async () => {
+  await s.cv({ id: "c1" });
+  const cerrada = await encargado([]);
+  await s.pedir("POST", "/app/push", { token: cerrada.token, body: { token: telefono("cerrada") } });
+  await s.pedir("POST", "/app/logout", { token: cerrada.token });
+  const cambiada = await encargado([]);
+  await s.pedir("POST", "/app/push", { token: cambiada.token, body: { token: telefono("cambiada") } });
+  await s.cambiarClave(cambiada.id, "otra");
+  const antes = await encargado([]);
+  await s.pedir("POST", "/app/push", { token: antes.token, body: { token: telefono("mismo") } });
+  const ahora = await encargado([]);
+  await s.pedir("POST", "/app/push", { token: ahora.token, body: { token: telefono("mismo") } });
+
+  await smsDe("+13055550111", "Hola");
+  await s.until(() => avisos().length >= 1, "aviso");
+  await enQuince();
+  assert.deepEqual(avisos().map((m) => m.to), [telefono("mismo")]);
+  assert.equal((await s.pedir("GET", "/app/me", { token: antes.token })).json.push.registered, false);
+});
+
+test("si Expo dice que el teléfono ya no existe, no se le vuelve a mandar", async () => {
+  await s.cv({ id: "c1" });
+  const token = await s.entrar(jefa.email);
+  assert.equal((await s.pedir("POST", "/app/push", { token, body: { token: "cualquier-cosa" } })).status, 400);
+  await s.pedir("POST", "/app/push", { token, body: { token: telefono("viejo") } });
+  s.expoContesta(() => ({ status: "error", details: { error: "DeviceNotRegistered" } }));
+  await smsDe("+13055550111", "Hola");
+  await s.until(async () => (await s.pedir("GET", "/app/me", { token })).json.push.registered === false, "que lo olvide");
+});
