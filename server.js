@@ -3465,6 +3465,12 @@ const NO_ANSWER_CONTEXT_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const SCHEDULED_CALL_POLL_MS = Math.max(15000, Number(process.env.SCHEDULED_CALL_POLL_MS) || 60000);
 const SCHEDULED_CALL_RETRY_MS = Math.max(60000, Number(process.env.SCHEDULED_CALL_RETRY_MS) || 5 * 60 * 1000);
+// Largo máximo del CV que se le pasa a la llamada. El panel (/admin/ui) tiene su propia copia en el
+// script del navegador; sin esta, el worker de llamadas programadas moría con
+// "CV_CHAR_LIMIT is not defined" y reintentaba cada 5 minutos para siempre (desde 2026-03-09).
+const CV_CHAR_LIMIT = 4000;
+const SCHEDULED_CALL_STUCK_CLEANUP_KEY = "scheduled_calls_stuck_cleanup_2026_12_22";
+let scheduledCallStuckCleanupDone = false;
 const callsByStream = new Map(); // streamSid -> call
 const callsByCallSid = new Map(); // callSid -> call
 const lastCallByNumber = new Map(); // toNumber -> { payload, expiresAt }
@@ -4296,10 +4302,60 @@ async function restoreScheduledCvCall(cvId, scheduledCallAt) {
   }
 }
 
+// Una sola vez (marca en app_config): las llamadas programadas nunca salieron, así que todo lo que
+// está vencido (o por vencer en un reintento) es cola vieja de hace semanas o meses. Se limpia antes
+// de que el worker arreglado empiece a llamar; las programadas a futuro no se tocan.
+// Si falla, tira: el worker no llama a nadie hasta que la limpieza pase.
+async function clearStuckScheduledCallsOnce() {
+  if (scheduledCallStuckCleanupDone || !dbPool) return;
+  const client = await dbPool.connect();
+  try {
+    await client.query("BEGIN");
+    const marker = await client.query(
+      `INSERT INTO app_config (key, value, updated_at)
+       VALUES ($1, $2::jsonb, NOW())
+       ON CONFLICT (key) DO NOTHING
+       RETURNING key`,
+      [SCHEDULED_CALL_STUCK_CLEANUP_KEY, JSON.stringify({ at: new Date().toISOString() })]
+    );
+    let cleared = [];
+    if (marker.rowCount) {
+      const result = await client.query(
+        `UPDATE cvs
+            SET scheduled_call_at = NULL
+          WHERE scheduled_call_at IS NOT NULL
+            AND scheduled_call_at <= NOW() + ($1::int * INTERVAL '1 millisecond')
+        RETURNING id, applicant, brand`,
+        [SCHEDULED_CALL_RETRY_MS + 60000]
+      );
+      cleared = result?.rows || [];
+      await client.query("UPDATE app_config SET value = $2::jsonb WHERE key = $1", [
+        SCHEDULED_CALL_STUCK_CLEANUP_KEY,
+        JSON.stringify({ at: new Date().toISOString(), cleared: cleared.map((row) => row.id) })
+      ]);
+    }
+    await client.query("COMMIT");
+    if (marker.rowCount) {
+      applyScheduledCallState(cleared.map((row) => String(row.id || "").trim()).filter(Boolean), "");
+      console.log("[scheduled-call] stuck queue cleared", {
+        count: cleared.length,
+        candidates: cleared.map((row) => `${row.applicant || "?"} (${row.brand || "?"})`)
+      });
+    }
+    scheduledCallStuckCleanupDone = true;
+  } catch (err) {
+    try { await client.query("ROLLBACK"); } catch {}
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 async function runScheduledCallWorker() {
   if (!dbPool || scheduledCallRunnerBusy) return;
   scheduledCallRunnerBusy = true;
   try {
+    await clearStuckScheduledCallsOnce();
     const dueRows = await claimDueScheduledCvs(5);
     for (const row of dueRows) {
       const cvId = String(row.id || "").trim();
