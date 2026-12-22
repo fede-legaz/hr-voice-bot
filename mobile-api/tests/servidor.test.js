@@ -3,6 +3,8 @@
 // Corre contra el server.js de verdad (ver arnes.js). Todos los datos son inventados.
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { after, before, beforeEach, test } = require("node:test");
 const { levantar } = require("./arnes");
 
@@ -276,6 +278,54 @@ test("la ficha trae la entrevista completa y el audio se escucha con la sesión"
   assert.deepEqual([audio.status, audio.raw], [200, "audio-inventado"]);
   await s.pedir("POST", "/admin/calls/CA1/notes", { token, body: { notes: "mejor de mañana" } });
   assert.equal((await s.pedir("GET", "/app/people/c1", { token })).json.person.interviews[0].notes, "mejor de mañana");
+});
+
+test("la llamada programada usa la postulación que tiene datos, y el local sin nombre se lee bien", async () => {
+  await s.cv({ id: "con-datos", created_at: hace(DIA), brand: "campo", brand_key: "campo" });
+  await s.cv({ id: "vacia", cv_text: "", brand: "campo", brand_key: "campo" });
+  const token = await s.entrar(jefa.email);
+  const { person } = (await s.pedir("GET", "/app/people/vacia", { token })).json;
+  assert.deepEqual([person.id, person.call_id, person.brand_name], ["vacia", "con-datos", "Campo"]);
+  const cuando = dentro(DIA);
+  await s.pedir("POST", "/admin/cv/con-datos/scheduled-call", { token, body: { scheduled_call_at: cuando, ids: ["con-datos"] } });
+  const { rows } = await s.db.query("SELECT id FROM cvs WHERE scheduled_call_at IS NOT NULL");
+  assert.deepEqual(rows, [{ id: "con-datos" }]);
+  assert.equal(new Date((await s.pedir("GET", "/app/people/vacia", { token })).json.person.scheduled_call_at).toISOString(), cuando);
+});
+
+test("el servidor manda todos los campos que la app espera", async () => {
+  // Lee los tipos de la app: si alguien agrega o cambia un campo de un solo lado, se nota acá.
+  const tipos = fs.readFileSync(path.join(__dirname, "../../mobile/src/lib/types.ts"), "utf8");
+  const campos = (tipo) => {
+    const cuerpo = tipos.split(`export type ${tipo} = `)[1].split("\n};")[0];
+    return [...cuerpo.matchAll(/^ {2}(\w+): /gm)].map((m) => m[1]);
+  };
+  const estan = (tipo, objeto) => {
+    const lista = campos(tipo);
+    assert.ok(lista.length > 2, `no se leyó ${tipo}`);
+    assert.deepEqual(lista.filter((campo) => !(campo in objeto)), [], tipo);
+  };
+  await s.cv({ id: "c1", trial_at: dentro(DIA) });
+  await s.llamada({ call_sid: "CA1", cv_id: "c1", score: 80 });
+  await s.sms({ id: "m1", cv_id: "c1", body: "Hola" });
+  const token = await s.entrar(jefa.email);
+  const pedir = async (ruta) => (await s.pedir("GET", ruta, { token })).json;
+  await s.pedir("POST", "/app/people/c1/onboarding", { token, body: { type: "w2" } });
+  estan("Me", await pedir("/app/me"));
+  const { people, ...pagina } = await pedir("/app/people");
+  estan("People", { people, ...pagina });
+  estan("Person", people[0]);
+  const { person } = await pedir("/app/people/c1");
+  estan("Person", person);
+  estan("FullPerson", { ...person });
+  estan("Interview", person.interviews[0]);
+  estan("Conversation", (await pedir("/app/conversations")).items[0]);
+  const hilo = await pedir("/admin/messages/thread?phone=%2B13055550111");
+  estan("Thread", hilo);
+  estan("Message", hilo.messages[0]);
+  estan("Onboarding", (await pedir("/app/onboarding")).items[0]);
+  estan("Today", await pedir("/app/today"));
+  for (const filtro of ["todos", "prueba", "entrevistado"]) assert.equal(typeof pagina.counts[filtro], "number");
 });
 
 test("decidir marca todas las postulaciones de la persona", async () => {

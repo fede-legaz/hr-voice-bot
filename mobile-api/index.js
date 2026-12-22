@@ -133,8 +133,13 @@ function createMobileApi(deps) {
     }
   }
 
+  // Un local sin nombre cargado en el panel se llama como su clave: "yes_pizza" se muestra "Yes Pizza".
+  const legible = (name) => (/^[a-z0-9_ ]+$/.test(name) ? name.replace(/_/g, " ").replace(/(^|\s)\S/g, (letter) => letter.toUpperCase()) : name);
+  function brandList() {
+    return listBrands().map((brand) => ({ ...brand, name: legible(brand.name || brand.key) }));
+  }
   function brandName(key, fallback = "") {
-    return listBrands().find((brand) => brand.key === key)?.name || fallback || "Sin local";
+    return brandList().find((brand) => brand.key === key)?.name || legible(fallback) || "Sin local";
   }
 
   // ---- Entrar, salir, quién soy ----
@@ -171,7 +176,7 @@ function createMobileApi(deps) {
   async function describe(session) {
     const { auth } = session;
     const allowed = auth.allowedBrands || [];
-    const brands = listBrands().filter((brand) => !allowed.length || allowed.includes(brand.key));
+    const brands = brandList().filter((brand) => !allowed.length || allowed.includes(brand.key));
     return {
       user: {
         email: auth.email,

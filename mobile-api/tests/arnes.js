@@ -168,6 +168,7 @@ async function levantar() {
     pedir,
     salidas,
     until,
+    base: () => base,
     log: () => log,
     expoContesta: (fn) => (respuestaExpo = fn),
     // Lo mismo que pasa al publicar: el proceso muere y arranca otro.

@@ -1,0 +1,78 @@
+{
+  "expo": {
+    "name": "HRBOT",
+    "slug": "hrbot",
+    "owner": "yes-restaurants",
+    "scheme": "hrbot",
+    "version": "1.0.0",
+    "runtimeVersion": {
+      "policy": "fingerprint"
+    },
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#06432F",
+    "ios": {
+      "bundleIdentifier": "us.yesbot.hrbot",
+      "appleTeamId": "976C6QQUNK",
+      "supportsTablet": false,
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
+        "CFBundleDevelopmentRegion": "es"
+      }
+    },
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "output": "single"
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-secure-store",
+        {
+          "configureAndroidBackup": false,
+          "faceIDPermission": false
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": false,
+          "recordAudioAndroid": false,
+          "enableBackgroundPlayback": false
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#008557"
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 160,
+          "backgroundColor": "#06432F"
+        }
+      ],
+      "expo-image",
+      "expo-font"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    },
+    "platforms": [
+      "ios",
+      "web"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "341577d9-02bd-4ed4-9e98-25f50b6d9929"
+      }
+    },
+    "updates": {
+      "url": "https://u.expo.dev/341577d9-02bd-4ed4-9e98-25f50b6d9929"
+    }
+  }
+}

@@ -43,7 +43,8 @@ persona. Las sesiones del panel no pasan por acá.
 - `GET /app/onboarding`, `GET /app/onboarding/:id` — qué papeles faltan. **Nunca** lo que tienen adentro.
 
 Una persona = mismo local + mismo puesto + mismo teléfono, como en el panel. Las decisiones se
-mandan con todos sus `ids`. La prueba, solo con el último: la ruta manda un SMS por cada id.
+mandan con todos sus `ids`. La prueba, solo con el último: la ruta manda un SMS por cada id. La
+llamada programada, solo con `call_id`: la última postulación que tiene datos para entrevistar.
 
 ## Avisos
 

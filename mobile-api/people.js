@@ -155,6 +155,8 @@ function buildPeople(rows, calls, { now = Date.now(), active = null } = {}) {
       trial_status: trialRow?.trial_follow_up_status || "",
       trial_follow_up_at: iso(trialRow?.trial_follow_up_at),
       has_text: group.rows.some((row) => row.has_text),
+      // La postulación con la que HRBOT puede llamar: sin texto, la llamada programada falla y se reintenta para siempre.
+      call_id: group.rows.find((row) => row.has_text)?.id || "",
       calls: group.calls.length,
       last_call_at: iso(lastCall?.created_at),
       last_outcome: lastCall ? OUTCOME_TEXT[lastCall.outcome] || (isInterview(lastCall) ? "" : "Entrevista incompleta") : "",
