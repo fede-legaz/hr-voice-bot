@@ -650,7 +650,7 @@ function createPortalRouter(options = {}) {
     }
 
     if (notifyOnApplication) {
-      Promise.resolve(notifyOnApplication({ application, page })).catch((err) => {
+      Promise.resolve(notifyOnApplication({ application, page, cvId, cvBrand })).catch((err) => {
         logger.error("[portal] notify failed", err?.message || err);
       });
     }

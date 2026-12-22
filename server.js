@@ -11,6 +11,7 @@ const { S3Client, PutObjectCommand, GetObjectCommand } = require("@aws-sdk/clien
 const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 const webpush = require("web-push");
 const { createPortalRouter } = require("./portal");
+const { createMobileApi } = require("./mobile-api");
 let PDFDocument;
 let StandardFonts;
 let rgb;
@@ -3501,6 +3502,7 @@ let cvStoreSaving = false;
 let scheduledCallRunnerBusy = false;
 const pushSubscriptions = new Map();
 const ACTIVE_CALL_STATUSES = new Set(["queued", "initiated", "ringing", "answered", "in-progress", "in progress"]);
+let mobileApi = null; // se arma más abajo, junto con las rutas (mobile-api/)
 let roleConfig = null;
 let roleConfigSource = "defaults";
 const recordingsDir = path.join("/tmp", "recordings");
@@ -3534,6 +3536,8 @@ const dbPool = DATABASE_URL
       ssl: buildDbSslConfig()
     })
   : null;
+// Sin esto, un corte breve de la base tira abajo todo el servidor (y con él las sesiones del panel).
+dbPool?.on("error", (err) => console.error("[db] idle connection lost", err.message));
 const spacesEnabled = !!(SPACES_BUCKET && SPACES_KEY && SPACES_SECRET && SPACES_ENDPOINT);
 const s3Client = spacesEnabled
   ? new S3Client({
@@ -4105,6 +4109,8 @@ function resolveAuthContext(authHeader) {
 }
 
 function resolveAuthContextFromRequest(req) {
+  // Sesión de la app del iPhone: ya la validó mobileApi.gate.
+  if (req.appAuth) return req.appAuth;
   const authHeader = req.headers.authorization || "";
   if (authHeader) return resolveAuthContext(authHeader);
   const token = (req.query && (req.query.token || req.query.auth || req.query.session)) || "";
@@ -4125,7 +4131,7 @@ function requireConfig(req, res, next) {
 
 function requireConfigOrViewer(req, res, next) {
   const auth = req.headers.authorization || "";
-  const ctx = resolveAuthContext(auth);
+  const ctx = req.appAuth || resolveAuthContext(auth);
   if (ctx) {
     applyAuthContext(req, ctx);
     return next();
@@ -4614,6 +4620,11 @@ async function sendPushToAll(payload, brand) {
   return sent;
 }
 
+// El mismo aviso, para la app del iPhone. No espera ni falla: los avisos web siguen igual.
+function notifyApp(notice) {
+  if (mobileApi) mobileApi.notify(notice).catch(() => {});
+}
+
 function buildAdminUiUrl(params = {}) {
   const search = new URLSearchParams();
   Object.entries(params || {}).forEach(([key, value]) => {
@@ -4627,8 +4638,8 @@ function buildAdminUiUrl(params = {}) {
   return query ? `/admin/ui?${query}` : "/admin/ui";
 }
 
-async function notifyPortalApplication({ application, page }) {
-  if (!pushEnabled || !application) return 0;
+async function notifyPortalApplication({ application, page, cvId = "", cvBrand = "" }) {
+  if (!application) return 0;
   const brand = application.brand || page?.brand || "";
   const role = application.role || page?.role || "";
   const name = application.name || "Nuevo candidato";
@@ -4675,11 +4686,18 @@ async function notifyPortalApplication({ application, page }) {
       }
       : {})
   };
+  notifyApp({
+    kind: "applications",
+    title: "Nueva postulación",
+    body: [name, role ? displayRole(role, cvBrand || brand) : "", resolveBrandDisplay(cvBrand || brand)].filter(Boolean).join(" · "),
+    brand: cvBrand || brand,
+    data: { person_id: cvId }
+  });
   return sendPushToAll(payload, brand);
 }
 
 async function notifyInterviewCompleted({ call, scoring }) {
-  if (!pushEnabled || !call || !scoring) return 0;
+  if (!call || !scoring) return 0;
   const brand = call.brandKey || call.brand || "";
   const name = call.applicant || "Candidato";
   const score = scoring?.score_0_100 ?? call.score ?? "";
@@ -4704,11 +4722,17 @@ async function notifyInterviewCompleted({ call, scoring }) {
     }),
     icon: "/admin/icon.svg"
   };
+  notifyApp({
+    kind: "interviews",
+    title: "Entrevista terminada",
+    body: [name, score !== "" && score !== null ? `${score} puntos` : "", recText].filter(Boolean).join(" · "),
+    brand,
+    data: { person_id: cvId }
+  });
   return sendPushToAll(payload, brand);
 }
 
 async function notifyInboundSmsMessage({ phone, body, brand, candidateName, cvId }) {
-  if (!pushEnabled) return 0;
   const text = String(body || "").trim();
   if (!text) return 0;
   const preview = text.length > 90 ? `${text.slice(0, 87)}...` : text;
@@ -4726,6 +4750,13 @@ async function notifyInboundSmsMessage({ phone, body, brand, candidateName, cvId
     }),
     icon: "/admin/icon.svg"
   };
+  notifyApp({
+    kind: "messages",
+    title: identity,
+    body: preview,
+    brand: brand || "",
+    data: { phone: normalizedPhone, person_id: cvIdSafe }
+  });
   return sendPushToAll(payload, brand || "");
 }
 
@@ -5085,6 +5116,12 @@ async function initDb() {
     console.log("[db] ready");
   } catch (err) {
     console.error("[db] init failed", err);
+  }
+  // Aparte: si algo de la app falla, el resto del servidor arranca igual.
+  try {
+    await mobileApi?.init();
+  } catch (err) {
+    console.error("[app] init failed", err);
   }
 }
 initDb();
@@ -6700,6 +6737,45 @@ const portalUseSpaces = !!(portalSpacesBaseUrl && s3Client);
 const portalPublicUploadsBaseUrl = portalUseSpaces ? portalSpacesBaseUrl : "/uploads";
 const portalUploadToSpaces = portalUseSpaces ? uploadToSpaces : null;
 const adminUploadsDir = path.join(__dirname, "data", "uploads");
+
+// App del iPhone (carpeta mobile/). La puerta va antes que todas las rutas: un token
+// de la app solo entra a /app/* y a la lista corta de mobile-api/gate.js.
+mobileApi = createMobileApi({
+  dbPool,
+  publicBaseUrl: PUBLIC_BASE_URL,
+  normalizeEmail,
+  normalizeUserRole,
+  normalizeAllowedBrands,
+  isBrandAllowed,
+  hasRolePermission,
+  brandKey,
+  listBrands: () => Object.entries(roleConfig || {})
+    .filter(([key]) => key !== "meta")
+    .map(([key, value]) => ({
+      key,
+      name: value?._meta?.displayName || key,
+      address: value?._meta?.address || ""
+    })),
+  displayRole,
+  resolveStoredUrl,
+  fetchUserByEmail,
+  verifyPassword,
+  collectActiveCalls,
+  attachActiveCall,
+  fetchSmsConversations,
+  placeOutboundCall,
+  clearScheduledCall: async (ids) => {
+    applyScheduledCallState(ids, "");
+    await dbQuery("UPDATE cvs SET scheduled_call_at = NULL WHERE id = ANY($1)", [ids]);
+  },
+  cvSummaryLimit: CV_CHAR_LIMIT,
+  resolveOnboardingDocTypes: resolveOnboardingRowDocTypes,
+  computeOnboardingCompletion,
+  createOnboarding: async (payload, allowedBrands) => (await createOnboardingFromPayload(payload, allowedBrands)).profile,
+  canCall: () => !!(TWILIO_ACCOUNT_SID && TWILIO_AUTH_TOKEN && TWILIO_VOICE_FROM)
+});
+app.use(mobileApi.gate);
+app.use(mobileApi.router);
 
 const portalRouter = createPortalRouter({
   dataDir: path.join(__dirname, "data"),
@@ -32089,6 +32165,15 @@ async function fetchCvById(cvId) {
   }, activeIndex);
 }
 
+function resolveOnboardingRowDocTypes(row) {
+  const docTypesRaw = Array.isArray(row.doc_types) ? row.doc_types : (row.doc_types || []);
+  const onboardingType = normalizeOnboardingType(row.onboarding_type || "");
+  const configDocTypes = getOnboardingConfig().doc_types;
+  const baseConfigDocTypes = resolveOnboardingConfigDocTypesByType(onboardingType, row.brand || "", configDocTypes);
+  const mergedDocTypes = mergeDocTypesWithConfig(docTypesRaw, baseConfigDocTypes);
+  return applyPolicyTemplateToDocTypes(mergedDocTypes, row.brand || "");
+}
+
 async function fetchOnboardingProfile(profileId) {
   if (!dbPool || !profileId) return null;
   const result = await dbQuery(
@@ -32101,12 +32186,8 @@ async function fetchOnboardingProfile(profileId) {
   );
   const row = result?.rows?.[0];
   if (!row) return null;
-  const docTypesRaw = Array.isArray(row.doc_types) ? row.doc_types : (row.doc_types || []);
   const onboardingType = normalizeOnboardingType(row.onboarding_type || "");
-  const configDocTypes = getOnboardingConfig().doc_types;
-  const baseConfigDocTypes = resolveOnboardingConfigDocTypesByType(onboardingType, row.brand || "", configDocTypes);
-  const mergedDocTypes = mergeDocTypesWithConfig(docTypesRaw, baseConfigDocTypes);
-  const docTypes = applyPolicyTemplateToDocTypes(mergedDocTypes, row.brand || "");
+  const docTypes = resolveOnboardingRowDocTypes(row);
   return {
     id: row.id,
     public_token: row.public_token || "",

@@ -1,0 +1,12 @@
+{
+  "name": "hrbot-mobile-api-tests",
+  "private": true,
+  "description": "Pruebas del servidor de la app. Aparte del package.json de producción a propósito: nada de esto se instala al publicar.",
+  "scripts": {
+    "test": "node --test --test-timeout=60000 --test-force-exit *.test.js"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
+    "@electric-sql/pglite-socket": "^0.3.4"
+  }
+}
