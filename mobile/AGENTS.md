@@ -42,6 +42,7 @@ Docs: https://docs.expo.dev/eas/index.md
 
 ## This app
 
+- DigitalOcean deploys the `produccion` branch, never `main`. `.github/publicar-servidor.sh` moves `main` to `produccion` only when something outside `mobile/` and `.github/` changed, because a deploy restarts the server and can cut a live interview. Never push to `produccion` by hand.
 - After adding or updating a package, run `npx npm@10 install --package-lock-only`: EAS installs with npm 10, which rejects some lock files written by npm 11.
 - `targets/avisos/Info.plist` must stay committed. If the build generates it, the runtime version changes and updates stop reaching phones.
 - Texts in simple Rioplatense Spanish. Dates always MM/DD/YYYY, hours always Miami time (`src/lib/format.ts`).

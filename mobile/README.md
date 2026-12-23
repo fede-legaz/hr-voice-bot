@@ -4,7 +4,7 @@ Postulantes, entrevistas, mensajes e ingresos de todos los locales, desde el tel
 
 ## Subirla a TestFlight
 
-HRBOT tiene que estar publicado antes con su parte (`mobile-api/`): se publica solo al mergear a `main`.
+HRBOT tiene que estar publicado antes con su parte (`mobile-api/`): se publica solo al mergear a `main`. Un cambio que toca solo `mobile/` no reinicia el servidor.
 
 En `mobile/`, con la cuenta de Expo ya abierta (`npx eas-cli@latest login`):
 
