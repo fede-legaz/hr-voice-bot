@@ -3,9 +3,10 @@ import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
 import { router } from 'expo-router';
 import { useEffect } from 'react';
-import { Platform } from 'react-native';
+import { AppState, Linking, Platform } from 'react-native';
 import { DEMO, api } from './api';
-import { targetFor } from './links';
+import { dialFor, targetFor, type Target } from './links';
+import type { FullPerson } from './types';
 import { touch } from './useData';
 
 const available = Platform.OS !== 'web' && !DEMO;
@@ -14,6 +15,17 @@ if (available) {
   Notifications.setNotificationHandler({
     handleNotification: async () => ({ shouldPlaySound: true, shouldSetBadge: false, shouldShowBanner: true, shouldShowList: true }),
   });
+  void setUpButtons().catch((error) => console.warn('[avisos]', error));
+}
+
+/** Los botones que aparecen al mantener apretado un aviso. El servidor elige el grupo por su nombre (mobile-api/push.js). */
+async function setUpButtons() {
+  const button = (identifier: string, buttonTitle: string) => ({ identifier, buttonTitle, options: { opensAppToForeground: true } });
+  const cv = button('cv', 'Ver el CV');
+  const call = button('llamar', 'Llamar');
+  const groups = { cv_llamar: [cv, call], cv: [cv], llamar: [call], mensaje: [button('responder', 'Responder'), call] };
+  // De a uno: dos a la vez se pisan y queda registrado uno solo.
+  for (const [name, buttons] of Object.entries(groups)) await Notifications.setNotificationCategoryAsync(name, buttons);
 }
 
 /** 'failed': hay permiso pero este teléfono no quedó anotado en HRBOT. */
@@ -63,15 +75,44 @@ export async function unregisterPush() {
 /** La app arrancó porque se tocó un aviso: se va directo a eso. */
 export const openedFromPush = () => available && !!Notifications.getLastNotificationResponse();
 
+/** iPhone no deja abrir el teléfono ni el navegador hasta que la app está adelante. */
+const inFront = () => new Promise<void>((resolve) => {
+  if (AppState.currentState === 'active') return resolve();
+  const sub = AppState.addEventListener('change', (state) => {
+    if (state !== 'active') return;
+    sub.remove();
+    resolve();
+  });
+});
+
+/** El botón del aviso, además de abrir la pantalla. Si algo falla, queda la ficha, que tiene los mismos botones. */
+async function press(button: string, target: Target, data: Record<string, unknown> | undefined) {
+  let url: string | null = null;
+  if (button === 'llamar') url = dialFor(data);
+  // La dirección del CV vence: se pide en el momento.
+  if (button === 'cv' && typeof target === 'object' && 'id' in target.params) url = (await api<{ person: FullPerson }>(`/app/people/${encodeURIComponent(target.params.id)}`)).person.cv_url;
+  if (!url) return;
+  await inFront();
+  await Linking.openURL(url);
+}
+
+/** Al abrir la app desde un aviso, el mismo toque puede llegar por los dos caminos de abajo. */
+let handled = '';
+
 /** Tocar un aviso abre su pantalla, también si la app estaba cerrada. */
 export function usePushTaps(enabled: boolean) {
   useEffect(() => {
     if (!enabled || !available) return;
     const open = (response: Notifications.NotificationResponse | null) => {
-      const target = targetFor(response?.notification.request.content.data);
-      if (!target) return;
+      const data = response?.notification.request.content.data;
+      const target = targetFor(data);
+      if (!response || !target) return;
       Notifications.clearLastNotificationResponse();
+      const key = `${response.notification.request.identifier} ${response.actionIdentifier}`;
+      if (key === handled) return;
+      handled = key;
       router.push(target);
+      void press(response.actionIdentifier, target, data).catch((error) => console.warn('[avisos]', error));
     };
     open(Notifications.getLastNotificationResponse());
     const taps = Notifications.addNotificationResponseReceivedListener(open);

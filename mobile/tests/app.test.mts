@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { ago, clock, date, dayName, dayOf, firstName, hourLabel, initials, isAhead, lasted, mdy, miamiToIso, phone, shortLinks, stamp, when } from '../src/lib/format.ts';
-import { targetFor } from '../src/lib/links.ts';
+import { dialFor, targetFor } from '../src/lib/links.ts';
 import { nextDays, slots } from '../src/lib/slots.ts';
 import { VERSIONS } from '../src/lib/versions.ts';
 import { FILTERS, STAGES, errorFor, facts, scoreTone, statusOf } from '../src/lib/words.ts';
@@ -78,6 +78,8 @@ test('un aviso solo abre pantallas de la app', () => {
   assert.equal(targetFor({ kind: 'applications', person_id: '../../login' }), '/postulantes');
   assert.equal(targetFor({ kind: 'messages', phone: 'javascript:alert(1)' }), '/mensajes');
   for (const odd of [null, undefined, {}, { kind: 'otra' }, { url: 'https://malo.com' }]) assert.equal(targetFor(odd), null);
+  assert.equal(dialFor({ phone: '+13055550123' }), 'tel:+13055550123');
+  for (const odd of [null, {}, { phone: 'https://malo.com' }, { phone: '*67#' }]) assert.equal(dialFor(odd), null);
 });
 
 test('el estado que se muestra es el que pide una acción', () => {

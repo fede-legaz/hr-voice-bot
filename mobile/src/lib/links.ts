@@ -4,6 +4,9 @@ export type Target = { pathname: '/persona/[id]'; params: { id: string } } | { p
 const ID = /^[\w-]{1,80}$/;
 const PHONE = /^\+?\d{7,15}$/;
 
+/** El botón Llamar de un aviso: solo un número, nunca otra dirección. */
+export const dialFor = (data: Record<string, unknown> | null | undefined) => (typeof data?.phone === 'string' && PHONE.test(data.phone) ? `tel:${data.phone}` : null);
+
 export function targetFor(data: Record<string, unknown> | null | undefined): Target | null {
   const kind = data?.kind;
   const person = typeof data?.person_id === 'string' && ID.test(data.person_id) ? data.person_id : null;

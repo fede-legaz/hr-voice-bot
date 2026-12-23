@@ -68,6 +68,10 @@ export default function Alerts() {
             </View>
           ))}
         </Card>
+        <Card style={{ flexDirection: 'row', alignItems: 'center' }}>
+          <Icon name="hand-left-outline" size={24} color="accent" />
+          <View style={{ flex: 1 }}><Txt kind="strong">Mantené apretado un aviso</Txt><Txt kind="small" color="muted">Se agranda la foto y aparecen los botones para ver el CV, llamar o responder.</Txt></View>
+        </Card>
         <Txt kind="small" color="muted" style={{ textAlign: 'center' }}>Solo te llegan los de tus locales.</Txt>
       </ScrollView>
     </Screen>

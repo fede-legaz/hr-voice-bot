@@ -4,7 +4,7 @@
     "slug": "hrbot",
     "owner": "yes-restaurants",
     "scheme": "hrbot",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "runtimeVersion": {
       "policy": "fingerprint"
     },
@@ -58,7 +58,8 @@
       ],
       "expo-image",
       "expo-font",
-      "expo-asset"
+      "expo-asset",
+      "@bacons/apple-targets"
     ],
     "experiments": {
       "typedRoutes": true

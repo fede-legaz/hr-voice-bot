@@ -29,6 +29,10 @@ Llega solo a los iPhone que tengan la última de TestFlight. Frena si cambió al
 
 **Si salió mal:** `npx eas-cli@latest update:rollback` vuelve a la anterior.
 
+## Los avisos con foto
+
+El servidor manda la dirección de la foto y `targets/avisos/` (Swift, una pieza aparte de la app) la baja y la pega antes de que iPhone muestre el aviso. Los botones se registran en `src/lib/push.ts` y los elige el servidor en `mobile-api/push.js`. Tocar `targets/` obliga a pasar por TestFlight. No se puede probar en el navegador: hace falta un iPhone.
+
 ## Trabajar en la app
 
 ```bash

@@ -52,6 +52,8 @@ llamada programada, solo con `call_id`: la última postulación que tiene datos 
 - Son los mismos tres avisos que ya salían por la web, por el servicio de Expo. Funcionan aunque la web no tenga sus claves VAPID.
 - Solo a sesiones abiertas de personas activas, y solo de sus locales. Si no se sabe de qué local es, avisa únicamente a quien ve todos.
 - `data`: `{kind, person_id, phone}`.
+- Textos en `notices.js`. Se ven con el teléfono bloqueado: nunca llevan teléfono ni correo del candidato (el teléfono va en `data`, para el botón Llamar).
+- `richContent.image` es la foto (dirección que vence sola) y `categoryId` los botones: `cv_llamar`, `cv`, `llamar` o `mensaje`. Los registra la app en `mobile/src/lib/push.ts`. Si la foto falla, el aviso sale igual sin ella.
 
 ## Pruebas
 

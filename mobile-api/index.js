@@ -63,7 +63,6 @@ function createMobileApi(deps) {
   } = deps;
 
   const sessions = createSessionStore({ dbPool, normalizeUserRole, normalizeAllowedBrands });
-  const notify = createNotifier({ sessions, isBrandAllowed, fetchImpl, logger });
   const guard = createLoginGuard();
 
   async function query(sql, params) {
@@ -73,6 +72,15 @@ function createMobileApi(deps) {
 
   const reader = people.createPeopleReader({ query, collectActiveCalls, attachActiveCall });
   const checkRoute = createGate({ query, brandKey });
+  const notify = createNotifier({ sessions, isBrandAllowed, lookup: noticeExtras, fileUrl, fetchImpl, logger });
+
+  // Lo que el aviso muestra de una persona ya guardada. Vale cualquiera de sus postulaciones, como en su ficha.
+  async function noticeExtras(id) {
+    const person = await reader.loadOne(id, []);
+    if (!person) return null;
+    const cv = await query("SELECT 1 FROM cvs WHERE id = ANY($1) AND COALESCE(cv_url, '') <> '' LIMIT 1", [person.ids]);
+    return { photo: person.photo, hasCv: cv.rows.length > 0 };
+  }
 
   // ---- La puerta: va antes que cualquier otra ruta ----
 

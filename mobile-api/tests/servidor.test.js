@@ -6,6 +6,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { after, before, beforeEach, test } = require("node:test");
+const { applicationNotice, interviewNotice, messageNotice } = require("../notices");
 const { levantar } = require("./arnes");
 
 const HORA = 3600000;
@@ -445,7 +446,7 @@ test("los ingresos dicen qué papeles faltan sin mostrar lo que tienen adentro",
 // ---- Avisos ----
 
 test("avisa a cada teléfono solo lo de sus locales, sin necesitar los avisos web", async () => {
-  await s.cv({ id: "c1", applicant: "Quien Escribe" });
+  await s.cv({ id: "c1", applicant: "Quien Escribe", cv_photo_url: "https://fotos.prueba.test/c1.jpg" });
   const admin = await s.entrar(jefa.email);
   const dueño = await encargado(["yes_71"]);
   const otro = await encargado(["campo"]);
@@ -462,6 +463,11 @@ test("avisa a cada teléfono solo lo de sus locales, sin necesitar los avisos we
   assert.deepEqual(avisos().map((m) => m.to).sort(), [telefono("admin"), telefono("dueno")]);
   assert.deepEqual([avisos()[0].title, avisos()[0].body], ["Quien Escribe", "¿Me confirman el horario?"]);
   assert.deepEqual(avisos()[0].data, { phone: "+13055550111", person_id: "c1", kind: "messages" });
+  // Con su foto, para contestar o llamar desde el aviso.
+  for (const aviso of avisos()) {
+    assert.equal(aviso.categoryId, "mensaje");
+    assert.deepEqual([aviso.richContent, aviso.mutableContent], [{ image: "https://fotos.prueba.test/c1.jpg" }, true]);
+  }
 
   // Un número que no es de nadie: solo se enteran los que ven todos los locales.
   s.salidas.length = 0;
@@ -469,26 +475,67 @@ test("avisa a cada teléfono solo lo de sus locales, sin necesitar los avisos we
   await s.until(() => avisos().length >= 1, "aviso de número desconocido");
   await enQuince();
   assert.deepEqual(avisos().map((m) => m.to), [telefono("admin")]);
+  assert.ok(!("richContent" in avisos()[0]), "sin foto no se pide agregar nada");
 });
 
 test("una postulación nueva avisa y abre a esa persona", async () => {
   await s.db.query("INSERT INTO portal_pages (id, slug, brand, role, content, fields) VALUES ('pg', 'prueba', 'yes_71', 'Front / Cashier', '{}', '{}')");
   const token = await s.entrar(jefa.email);
   await s.pedir("POST", "/app/push", { token, body: { token: telefono("admin") } });
+  const foto = `data:image/png;base64,${Buffer.from("foto inventada").toString("base64")}`;
+  const cv = `data:application/pdf;base64,${Buffer.from("%PDF-1.4 cv inventado").toString("base64")}`;
   const envio = await s.pedir("POST", "/apply/prueba/submit", {
-    body: { name: "Postulante Inventada", email: "p@prueba.test", phone: "+13055550170", role: "Front / Cashier", consent: true }
+    body: {
+      name: "Postulante Inventada", email: "p@prueba.test", phone: "+13055550170", role: "Front / Cashier", consent: true,
+      photo_data_url: foto, photo_file_name: "foto.png", resume_data_url: cv, resume_file_name: "cv.pdf"
+    }
   });
   assert.equal(envio.status, 200, envio.raw);
   await s.until(() => avisos().length === 1, "aviso de postulación");
   const [aviso] = avisos();
-  assert.equal(aviso.title, "Nueva postulación");
-  assert.match(aviso.body, /^Postulante Inventada · /);
-  assert.ok(!aviso.body.includes("5550170"), "el teléfono no va en la pantalla bloqueada");
+  assert.equal(aviso.title, "Postulante Inventada se postuló");
+  assert.ok(aviso.subtitle, "dice el puesto y el local");
+  assert.match(aviso.body, /Mandó su CV/);
+  assert.ok(!JSON.stringify([aviso.title, aviso.subtitle, aviso.body]).includes("5550170"), "el teléfono no va en la pantalla bloqueada");
+  assert.equal(aviso.data.phone, "+13055550170");
+  assert.equal(aviso.categoryId, "cv_llamar");
+  assert.equal(aviso.mutableContent, true);
+  const bajada = await fetch(aviso.richContent.image);
+  assert.equal(await bajada.text(), "foto inventada");
   const persona = await s.until(async () => {
     const resp = await s.pedir("GET", `/app/people/${aviso.data.person_id}`, { token });
     return resp.status === 200 && resp.json.person;
   }, "la persona del aviso");
   assert.equal(persona.name, "Postulante Inventada");
+});
+
+test("el aviso cuenta lo que se sabe, corto y sin datos de contacto", () => {
+  const page = { questions: [
+    { id: "exp", label: { es: "Experiencia", en: "Experience" } },
+    { id: "otro", label: { es: "Otro contacto" } },
+    { id: "vacia", label: { es: "Nada" } }
+  ] };
+  const aviso = applicationNotice({
+    application: {
+      name: "Ana Inventada", source: "indeed", resume_url: "/uploads/cv.pdf",
+      roles: [{ key: "cashier", label: { es: "Caja", en: "Cashier" } }, "Cocina"],
+      locations: [{ key: "yes_71", label: "Yes 71" }],
+      answers: { exp: "Dos años en\nun café", otro: "llamame al (305) 555-0111", __referred: "yes", __referred_by: "Luis" }
+    },
+    page, role: "Caja", brand: "Yes 71"
+  });
+  assert.deepEqual(aviso, {
+    title: "Ana Inventada se postuló",
+    subtitle: "Caja · Yes 71",
+    body: "Puestos: Caja, Cocina\nExperiencia: Dos años en un café\nReferido por Luis\nMandó su CV. Vino por Indeed."
+  });
+  assert.deepEqual(applicationNotice({ application: {} }), { title: "Nueva postulación", subtitle: "", body: "No mandó CV." });
+  assert.deepEqual(interviewNotice({ name: "Ana Inventada", score: 82, recommendation: "advance", summary: "Tiene experiencia." }), {
+    title: "Entrevista de Ana Inventada", subtitle: "82 puntos · Avanzar", body: "Tiene experiencia."
+  });
+  assert.equal(interviewNotice({ score: "", recommendation: "", summary: "" }).subtitle, "");
+  // Apple no acepta avisos de más de 4 KB.
+  assert.ok(messageNotice({ from: "Ana", text: "a".repeat(5000) }).body.length <= 320);
 });
 
 test("no avisa a sesiones cerradas, claves cambiadas ni al que estaba antes en el teléfono", async () => {

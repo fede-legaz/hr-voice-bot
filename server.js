@@ -12,6 +12,7 @@ const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 const webpush = require("web-push");
 const { createPortalRouter } = require("./portal");
 const { createMobileApi } = require("./mobile-api");
+const { applicationNotice, interviewNotice, messageNotice } = require("./mobile-api/notices");
 let PDFDocument;
 let StandardFonts;
 let rgb;
@@ -4688,10 +4689,17 @@ async function notifyPortalApplication({ application, page, cvId = "", cvBrand =
   };
   notifyApp({
     kind: "applications",
-    title: "Nueva postulación",
-    body: [name, role ? displayRole(role, cvBrand || brand) : "", resolveBrandDisplay(cvBrand || brand)].filter(Boolean).join(" · "),
+    ...applicationNotice({
+      application,
+      page,
+      role: role ? displayRole(role, cvBrand || brand) : "",
+      brand: resolveBrandDisplay(cvBrand || brand)
+    }),
     brand: cvBrand || brand,
-    data: { person_id: cvId }
+    data: { person_id: cvId, ...(phone ? { phone } : {}) },
+    // La postulación puede no estar guardada todavía: la foto y el CV van desde acá.
+    photo: application.photo_url || "",
+    hasCv: !!application.resume_url
   });
   return sendPushToAll(payload, brand);
 }
@@ -4724,10 +4732,9 @@ async function notifyInterviewCompleted({ call, scoring }) {
   };
   notifyApp({
     kind: "interviews",
-    title: "Entrevista terminada",
-    body: [name, score !== "" && score !== null ? `${score} puntos` : "", recText].filter(Boolean).join(" · "),
+    ...interviewNotice({ name: call.applicant, score, recommendation: rec, summary: scoring?.summary }),
     brand,
-    data: { person_id: cvId }
+    data: { person_id: cvId, ...(phone ? { phone } : {}) }
   });
   return sendPushToAll(payload, brand);
 }
@@ -4752,8 +4759,7 @@ async function notifyInboundSmsMessage({ phone, body, brand, candidateName, cvId
   };
   notifyApp({
     kind: "messages",
-    title: identity,
-    body: preview,
+    ...messageNotice({ from: identity, text }),
     brand: brand || "",
     data: { phone: normalizedPhone, person_id: cvIdSafe }
   });
