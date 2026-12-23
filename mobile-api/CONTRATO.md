@@ -3,6 +3,14 @@
 La app vive en `mobile/`. Este módulo le agrega al servidor solo lo que faltaba; las
 decisiones, pruebas, notas y mensajes usan las rutas del panel que ya existían.
 
+## Cómo se publica
+
+Todo se mergea a `main`. DigitalOcean publica la rama `produccion`, que avanza sola cuando
+cambió algo fuera de `mobile/` y `.github/` (`.github/publicar-servidor.sh`). Publicar
+reinicia HRBOT: saca a todos del panel y corta la entrevista que esté en curso.
+
+Si un cambio del servidor no aparece: GitHub → Actions → "Publicar el servidor" → Run workflow.
+
 ## Sesiones
 
 - `POST /app/login` `{email, password, device_name, platform}` → `{token, user, permissions, brands, can_call, push}`
