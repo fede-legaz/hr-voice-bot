@@ -18,7 +18,7 @@ const mine = (m: Message) => m.direction !== 'inbound';
 const failed = (m: Message) => /fail|undeliver/i.test(m.status || '');
 
 export default function Chat() {
-  const { phone } = useLocalSearchParams<{ phone: string }>();
+  const { phone, escribir } = useLocalSearchParams<{ phone: string; escribir?: string }>();
   const { permissions } = useMe();
   const { bottom } = useSafeAreaInsets();
   const { data, error, loading, refresh } = useData<Thread>(`/admin/messages/thread?phone=${encodeURIComponent(phone)}`, { everyMs: 8_000 });
@@ -55,7 +55,7 @@ export default function Chat() {
             <Notice text="Ya le mandaste varios mensajes sin respuesta. Mejor esperar o llamar." action={{ label: busy === 'permitir' ? 'Un momento…' : 'Escribir igual', onPress: () => void allow() }} />
           ) : (
             <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 10 }}>
-              <TextInput accessibilityLabel="Mensaje" value={text} onChangeText={setText} placeholder="Escribí un mensaje" placeholderTextColor={night.muted} multiline maxLength={MAX} maxFontSizeMultiplier={1.4}
+              <TextInput accessibilityLabel="Mensaje" autoFocus={escribir === '1'} value={text} onChangeText={setText} placeholder="Escribí un mensaje" placeholderTextColor={night.muted} multiline maxLength={MAX} maxFontSizeMultiplier={1.4}
                 style={[{ flex: 1, minHeight: 48, maxHeight: 130, borderRadius: 24, backgroundColor: night.sunk, color: night.ink, fontSize: 17, lineHeight: 22, paddingHorizontal: 18, paddingTop: 13, paddingBottom: 13 }, { outlineStyle: 'none' } as object]} {...(Platform.OS === 'web' ? { rows: Math.min(4, 1 + Math.floor(text.length / 27)) } : null)} />
               <Pressable accessibilityRole="button" accessibilityLabel="Mandar" accessibilityState={{ disabled: !body, busy: busy === 'mandar' }} disabled={!body || !!busy} onPress={() => { tap(); void send(); }}
                 style={({ pressed }) => ({ width: 48, height: 48, borderRadius: 24, backgroundColor: night.main, alignItems: 'center', justifyContent: 'center', opacity: body ? 1 : 0.45, transform: [{ scale: pressed ? 0.94 : 1 }] })}>

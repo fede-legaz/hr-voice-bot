@@ -42,6 +42,8 @@ Docs: https://docs.expo.dev/eas/index.md
 
 ## This app
 
+- After adding or updating a package, run `npx npm@10 install --package-lock-only`: EAS installs with npm 10, which rejects some lock files written by npm 11.
+- `targets/avisos/Info.plist` must stay committed. If the build generates it, the runtime version changes and updates stop reaching phones.
 - Texts in simple Rioplatense Spanish. Dates always MM/DD/YYYY, hours always Miami time (`src/lib/format.ts`).
 - The server decides what each person can see and do. The app only hides buttons.
 - Never call, text or touch real candidates to test: use `npm run demo` (invented data) or `../mobile-api/tests`.

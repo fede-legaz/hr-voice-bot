@@ -105,7 +105,7 @@ export function usePushTaps(enabled: boolean) {
     if (!enabled || !available) return;
     const open = (response: Notifications.NotificationResponse | null) => {
       const data = response?.notification.request.content.data;
-      const target = targetFor(data);
+      const target = targetFor(data, response?.actionIdentifier);
       if (!response || !target) return;
       Notifications.clearLastNotificationResponse();
       const key = `${response.notification.request.identifier} ${response.actionIdentifier}`;

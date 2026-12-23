@@ -74,6 +74,7 @@ test('nombres y teléfonos', () => {
 test('un aviso solo abre pantallas de la app', () => {
   assert.deepEqual(targetFor({ kind: 'interviews', person_id: 'cv-1' }), { pathname: '/persona/[id]', params: { id: 'cv-1' } });
   assert.deepEqual(targetFor({ kind: 'messages', phone: '+13055550123' }), { pathname: '/chat/[phone]', params: { phone: '+13055550123' } });
+  assert.deepEqual(targetFor({ kind: 'messages', phone: '+13055550123' }, 'responder'), { pathname: '/chat/[phone]', params: { phone: '+13055550123', escribir: '1' } });
   assert.equal(targetFor({ kind: 'messages' }), '/mensajes');
   assert.equal(targetFor({ kind: 'applications', person_id: '../../login' }), '/postulantes');
   assert.equal(targetFor({ kind: 'messages', phone: 'javascript:alert(1)' }), '/mensajes');

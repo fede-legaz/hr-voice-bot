@@ -2,6 +2,9 @@
  *  tiene que ser igual a `version` en app.json y package.json (lo revisa una prueba).
  *  Arreglos: sube el último número (1.0.1). Algo nuevo: sube el del medio (1.1.0). */
 export const VERSIONS: { version: string; day: string; news: string[] }[] = [
+  { version: '1.1.1', day: '2026-12-23', news: [
+    'Responder, desde un aviso, abre el chat con el teclado listo.',
+  ] },
   { version: '1.1.0', day: '2026-12-23', news: [
     'Los avisos muestran la foto y un resumen de la persona.',
     'Mantené apretado un aviso para ver el CV, llamar o responder.',
