@@ -3,6 +3,7 @@ import { useState, type ReactNode } from 'react';
 import { Linking, Pressable, RefreshControl, ScrollView, View } from 'react-native';
 import * as act from '@/lib/actions';
 import { ago, clock, date, dayName, dayOf, firstName, isAhead, phone, plural, when } from '@/lib/format';
+import type { Ask } from '@/lib/links';
 import { useMe } from '@/lib/session';
 import type { FullPerson, Interview } from '@/lib/types';
 import { useAction } from '@/lib/useAction';
@@ -20,13 +21,13 @@ import { When } from '@/ui/When';
 type SheetName = 'llamar' | 'llamar-hora' | 'prueba' | 'sin-prueba' | 'descartar' | 'papeles' | 'notas' | 'contratar';
 
 export default function PersonScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, abrir } = useLocalSearchParams<{ id: string; /** Desde un aviso: qué hoja mostrar al llegar. */ abrir?: Ask }>();
   const me = useMe();
   const { data, error, loading, refresh } = useData<{ person: FullPerson }>(`/app/people/${encodeURIComponent(id)}`, { everyMs: 15_000 });
   const p = data?.person;
   const { busy, error: failed, done, run, clear } = useAction();
   // Una sola hoja que cambia de contenido: en iPhone, abrir una mientras otra se cierra a veces no abre nada.
-  const [sheet, setSheet] = useState<{ name: SheetName; open: boolean }>({ name: 'llamar', open: false });
+  const [sheet, setSheet] = useState<{ name: SheetName; open: boolean }>({ name: abrir ?? 'llamar', open: !!abrir });
   const [pulling, setPulling] = useState(false);
   /** El día y la hora que se están eligiendo. */
   const [iso, setIso] = useState<string | null>(null);

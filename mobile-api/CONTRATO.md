@@ -59,9 +59,18 @@ llamada programada, solo con `call_id`: la última postulación que tiene datos 
 - `POST /app/push` `{token}` ata el teléfono a la sesión (vacío = dejar de avisar). `PUT /app/push/prefs` `{prefs: {applications, interviews, messages}}`.
 - Son los mismos tres avisos que ya salían por la web, por el servicio de Expo. Funcionan aunque la web no tenga sus claves VAPID.
 - Solo a sesiones abiertas de personas activas, y solo de sus locales. Si no se sabe de qué local es, avisa únicamente a quien ve todos.
-- `data`: `{kind, person_id, phone}`.
-- Textos en `notices.js`. Se ven con el teléfono bloqueado: nunca llevan teléfono ni correo del candidato (el teléfono va en `data`, para el botón Llamar).
+- `data`: `{kind, person_id, phone}`, y `call_id` en los de entrevista.
+- Textos en `notices.js`. Se ven con el teléfono bloqueado: nunca llevan teléfono ni correo del candidato (va en `data`, para abrir la conversación).
 - `richContent.image` es la foto (dirección que vence sola) y `categoryId` los botones: `cv_llamar`, `cv`, `llamar` o `mensaje`. Los registra la app en `mobile/src/lib/push.ts`. Si la foto falla, el aviso sale igual sin ella.
+
+## El aviso abierto
+
+Al mantener apretado un aviso lo dibuja `mobile/targets/abierto/` (Swift). Habla con HRBOT con la misma sesión que la app, sin abrirla.
+
+- `GET /app/people/:id/notice?call=` → `{status, can_call, can_schedule, slots: [{at, label}], audio: {id, seconds} | null}`. `call` es la entrevista del aviso; sin eso, la última con audio. Horarios y textos salen de acá (`when.js`): se cambian sin pasar por TestFlight.
+- `POST /app/people/:id/call` `{from_notice, sure}` → `{said}`. Desde un aviso es un solo toque: entre las 9 pm y las 8 am contesta **409** `late` con `question`, y recién llama con `sure`. La app no manda `from_notice`: ahí ya se confirma en pantalla.
+- `POST /app/people/:id/schedule-call` `{at}` → `{said, scheduled_call_at}`. De 9 am a 8 pm y hasta 8 días. Pide `cvs_call` y `cvs_write`. Reemplaza la que hubiera.
+- El audio es el de siempre: `GET /admin/calls/:id/audio`.
 
 ## Pruebas
 

@@ -29,9 +29,14 @@ Llega solo a los iPhone que tengan la última de TestFlight. Frena si cambió al
 
 **Si salió mal:** `npx eas-cli@latest update:rollback` vuelve a la anterior.
 
-## Los avisos con foto
+## Los avisos
 
-El servidor manda la dirección de la foto y `targets/avisos/` (Swift, una pieza aparte de la app) la baja y la pega antes de que iPhone muestre el aviso. Los botones se registran en `src/lib/push.ts` y los elige el servidor en `mobile-api/push.js`. Tocar `targets/` obliga a pasar por TestFlight. No se puede probar en el navegador: hace falta un iPhone.
+Son dos piezas de Swift, aparte de la app. Tocar cualquiera de las dos obliga a pasar por TestFlight.
+
+- `targets/avisos/`: baja la foto que manda el servidor y la pega antes de que iPhone muestre el aviso.
+- `targets/abierto/`: dibuja el aviso cuando se lo mantiene apretado. Reproduce la entrevista (1×, 1.5×, 2×) y resuelve "Que llame HRBOT" y "Programar la llamada" hablando con el servidor, sin abrir la app. Lee la sesión de un cajón del llavero compartido (`src/lib/store.ts`). Horarios, textos y permisos los decide el servidor.
+
+El servidor elige el grupo de botones en `mobile-api/push.js`. Los de `src/lib/push.ts` se ven solo donde la segunda pieza no está, como el reloj.
 
 ## Trabajar en la app
 

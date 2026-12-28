@@ -5,7 +5,7 @@ import { router } from 'expo-router';
 import { useEffect } from 'react';
 import { AppState, Linking, Platform } from 'react-native';
 import { DEMO, api } from './api';
-import { dialFor, targetFor, type Target } from './links';
+import { targetFor, type Target } from './links';
 import type { FullPerson } from './types';
 import { touch } from './useData';
 
@@ -18,12 +18,14 @@ if (available) {
   void setUpButtons().catch((error) => console.warn('[avisos]', error));
 }
 
-/** Los botones que aparecen al mantener apretado un aviso. El servidor elige el grupo por su nombre (mobile-api/push.js). */
+/** Los botones que aparecen al mantener apretado un aviso. El servidor elige el grupo por su nombre (mobile-api/push.js).
+ *  En el iPhone los reemplaza la pieza que dibuja el aviso (targets/abierto), que los resuelve sin abrir la app.
+ *  Estos quedan para donde esa pieza no está, como el reloj: por eso abren la app. */
 async function setUpButtons() {
   const button = (identifier: string, buttonTitle: string) => ({ identifier, buttonTitle, options: { opensAppToForeground: true } });
   const cv = button('cv', 'Ver el CV');
-  const call = button('llamar', 'Llamar');
-  const groups = { cv_llamar: [cv, call], cv: [cv], llamar: [call], mensaje: [button('responder', 'Responder'), call] };
+  const call = [button('llamar', 'Que llame HRBOT'), button('programar', 'Programar la llamada')];
+  const groups = { cv_llamar: [...call, cv], cv: [cv], llamar: call, mensaje: [button('responder', 'Responder'), ...call] };
   // De a uno: dos a la vez se pisan y queda registrado uno solo.
   for (const [name, buttons] of Object.entries(groups)) await Notifications.setNotificationCategoryAsync(name, buttons);
 }
@@ -85,12 +87,11 @@ const inFront = () => new Promise<void>((resolve) => {
   });
 });
 
-/** El botón del aviso, además de abrir la pantalla. Si algo falla, queda la ficha, que tiene los mismos botones. */
-async function press(button: string, target: Target, data: Record<string, unknown> | undefined) {
-  let url: string | null = null;
-  if (button === 'llamar') url = dialFor(data);
+/** Ver el CV, además de abrir la ficha. Si algo falla, queda la ficha, que tiene el mismo botón. */
+async function openCv(target: Target) {
+  if (typeof target !== 'object' || !('id' in target.params)) return;
   // La dirección del CV vence: se pide en el momento.
-  if (button === 'cv' && typeof target === 'object' && 'id' in target.params) url = (await api<{ person: FullPerson }>(`/app/people/${encodeURIComponent(target.params.id)}`)).person.cv_url;
+  const url = (await api<{ person: FullPerson }>(`/app/people/${encodeURIComponent(target.params.id)}`)).person.cv_url;
   if (!url) return;
   await inFront();
   await Linking.openURL(url);
@@ -112,7 +113,7 @@ export function usePushTaps(enabled: boolean) {
       if (key === handled) return;
       handled = key;
       router.push(target);
-      void press(response.actionIdentifier, target, data).catch((error) => console.warn('[avisos]', error));
+      if (response.actionIdentifier === 'cv') void openCv(target).catch((error) => console.warn('[avisos]', error));
     };
     open(Notifications.getLastNotificationResponse());
     const taps = Notifications.addNotificationResponseReceivedListener(open);

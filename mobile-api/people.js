@@ -324,6 +324,7 @@ function createPeopleReader({ query, collectActiveCalls, attachActiveCall }) {
 }
 
 module.exports = {
+  TIMEZONE,
   FILTERS,
   MESSAGE_DAYS,
   OUTCOME_TEXT,

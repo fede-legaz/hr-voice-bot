@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { ago, clock, date, dayName, dayOf, firstName, hourLabel, initials, isAhead, lasted, mdy, miamiToIso, phone, shortLinks, stamp, when } from '../src/lib/format.ts';
-import { dialFor, targetFor } from '../src/lib/links.ts';
+import { targetFor } from '../src/lib/links.ts';
 import { nextDays, slots } from '../src/lib/slots.ts';
 import { VERSIONS } from '../src/lib/versions.ts';
 import { FILTERS, STAGES, errorFor, facts, scoreTone, statusOf } from '../src/lib/words.ts';
@@ -79,8 +79,33 @@ test('un aviso solo abre pantallas de la app', () => {
   assert.equal(targetFor({ kind: 'applications', person_id: '../../login' }), '/postulantes');
   assert.equal(targetFor({ kind: 'messages', phone: 'javascript:alert(1)' }), '/mensajes');
   for (const odd of [null, undefined, {}, { kind: 'otra' }, { url: 'https://malo.com' }]) assert.equal(targetFor(odd), null);
-  assert.equal(dialFor({ phone: '+13055550123' }), 'tel:+13055550123');
-  for (const odd of [null, {}, { phone: 'https://malo.com' }, { phone: '*67#' }]) assert.equal(dialFor(odd), null);
+  const ask = (data: object, button: string) => targetFor(data as Record<string, unknown>, button);
+  assert.deepEqual(ask({ kind: 'applications', person_id: 'cv-1' }, 'llamar'), { pathname: '/persona/[id]', params: { id: 'cv-1', abrir: 'llamar' } });
+  assert.deepEqual(ask({ kind: 'interviews', person_id: 'cv-1' }, 'otra-hora'), { pathname: '/persona/[id]', params: { id: 'cv-1', abrir: 'llamar-hora' } });
+  assert.deepEqual(ask({ kind: 'messages', phone: '+13055550123', person_id: 'cv-1' }, 'programar'), { pathname: '/persona/[id]', params: { id: 'cv-1', abrir: 'llamar-hora' } });
+  assert.deepEqual(ask({ kind: 'messages', phone: '+13055550123' }, 'llamar'), { pathname: '/chat/[phone]', params: { phone: '+13055550123' } });
+  assert.deepEqual(ask({ kind: 'applications', person_id: 'cv-1' }, 'cv'), { pathname: '/persona/[id]', params: { id: 'cv-1' } });
+});
+
+test('la app, la pieza de los avisos y el servidor usan los mismos nombres', () => {
+  const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
+  const [store, session, plist, controller, target] = ['../src/lib/store.ts', '../targets/abierto/Session.swift', '../targets/abierto/Info.plist', '../targets/abierto/NotificationViewController.swift', '../targets/abierto/expo-target.config.js'].map(read);
+  // La sesión: misma llave, mismo cajón. Si no coinciden, desde los avisos no se puede ni llamar ni escuchar.
+  const key = store.match(/TOKEN = '(.+)'/)![1];
+  assert.ok(session.includes(`Data("${key}".utf8)`));
+  const { expo } = json('../app.json');
+  const drawer = store.match(/SHARED = '(.+)'/)![1];
+  const [team, ...rest] = drawer.split('.');
+  assert.equal(team, expo.ios.appleTeamId);
+  assert.ok(expo.ios.entitlements['keychain-access-groups'].includes(`$(AppIdentifierPrefix)${rest.join('.')}`));
+  assert.ok(target.includes(`$(AppIdentifierPrefix)${rest.join('.')}`));
+  // Los grupos de botones que manda el servidor son los que dibuja la pieza.
+  const groups = [...plist.matchAll(/<string>(\w+)<\/string>/g)].map((m) => m[1]).filter((name) => /^(cv|llamar|cv_llamar|mensaje)$/.test(name));
+  assert.deepEqual(groups.sort(), ['cv', 'cv_llamar', 'llamar', 'mensaje']);
+  for (const name of groups) assert.match(read('../src/lib/push.ts'), new RegExp(`\\b${name}: `));
+  // Los botones que la pieza le pasa a la app son los que la app entiende.
+  for (const [, id] of controller.matchAll(/make\("([\w-]+)"[^)]*opensApp: true/g)) assert.ok(['responder', 'cv', 'otra-hora'].includes(id), id);
+  assert.match(plist, new RegExp(`<string>${read('../src/lib/api.ts').match(/https:\/\/[\w.]+/)![0]}</string>`));
 });
 
 test('el estado que se muestra es el que pide una acción', () => {

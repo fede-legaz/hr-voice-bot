@@ -7,6 +7,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { after, before, beforeEach, test } = require("node:test");
 const { applicationNotice, interviewNotice, messageNotice } = require("../notices");
+const { callSlots, clock, isLate, validCallTime, whenText } = require("../when");
 const { levantar } = require("./arnes");
 
 const HORA = 3600000;
@@ -361,6 +362,105 @@ test("sin teléfono o sin datos no llama y dice por qué", async () => {
   assert.equal((await s.pedir("POST", "/app/people/sin-tel/call", { token, body: {} })).json.error, "missing_phone");
   assert.equal((await s.pedir("POST", "/app/people/sin-cv/call", { token, body: {} })).json.error, "missing_cv_text");
   assert.equal(s.salidas.length, 0);
+});
+
+// ---- El aviso abierto: llamar, programar y escuchar sin entrar a la app ----
+
+test("los horarios que ofrece el aviso son de Miami y siempre se pueden usar", () => {
+  const etiquetas = (now) => callSlots(Date.parse(now)).map((slot) => slot.label);
+  // Martes 12/22/2026, 5:20 pm en Miami: queda una hora para hoy.
+  assert.deepEqual(etiquetas("2026-12-22T22:20:00Z"), [
+    "Hoy a las 6:00 pm", "Mañana a las 10:00 am", "Mañana a las 2:00 pm", "Mañana a las 6:00 pm", "El jueves 12/24 a las 10:00 am"
+  ]);
+  // A las 10:28 pm ya no se ofrece nada para hoy.
+  assert.equal(etiquetas("2026-12-23T03:28:00Z")[0], "Mañana a las 10:00 am");
+  assert.deepEqual(etiquetas("2026-12-22T10:00:00Z").slice(0, 2), ["Hoy a las 9:00 am", "Mañana a las 10:00 am"]);
+  // Cada tres horas durante un año, con los dos cambios de horario adentro.
+  for (let now = Date.UTC(2026, 11, 1); now < Date.UTC(2027, 11, 1); now += 3 * HORA + 7 * 60000) {
+    const slots = callSlots(now);
+    assert.equal(new Set(slots.map((slot) => slot.at)).size, 5);
+    for (const slot of slots) assert.equal(validCallTime(slot.at, now), slot.at, `${new Date(now).toISOString()} ${slot.label}`);
+  }
+});
+
+test("no acepta una hora pasada, lejana, de madrugada ni cualquier texto", () => {
+  const now = Date.parse("2026-12-22T22:20:00Z");
+  for (const at of ["2026-12-22T22:19:00Z", "2027-02-01T15:00:00Z", "2026-12-23T08:00:00Z", "2026-12-24T01:30:00Z", "mañana", "", null, 5, ["2026-12-23T15:00:00Z"]]) assert.equal(validCallTime(at, now), "", String(at));
+  assert.equal(whenText("2026-12-23T15:00:00Z", now), "mañana a las 10:00 am");
+  assert.equal(clock(Date.parse("2026-12-23T03:28:00Z")), "10:28 pm");
+  assert.deepEqual(["2026-12-23T03:28:00Z", "2026-12-22T22:20:00Z", "2026-12-22T12:00:00Z"].map((at) => isLate(Date.parse(at))), [true, false, true]);
+});
+
+test("el aviso sabe en qué está la persona, qué se puede hacer y qué audio tiene", async () => {
+  await s.cv({ id: "a1", phone: "+13055550131" });
+  const token = await s.entrar(jefa.email);
+  const ver = async (id = "a1", extra = "", quien = token) => (await s.pedir("GET", `/app/people/${id}/notice${extra}`, { token: quien })).json;
+  let aviso = await ver();
+  assert.deepEqual([aviso.status, aviso.can_call, aviso.can_schedule, aviso.slots.length, aviso.audio], ["", true, true, 5, null]);
+  await s.llamada({ call_sid: "CA-vieja", cv_id: "a1", audio_url: "db:1", duration_sec: 95, created_at: hace(DIA) });
+  await s.llamada({ call_sid: "CA-nueva", cv_id: "a1", audio_url: "db:2", duration_sec: 180, created_at: hace(HORA) });
+  await s.llamada({ call_sid: "CA-muda", cv_id: "a1", audio_url: "" });
+  // Sin pedir una, la última que tiene audio. Desde el aviso de una entrevista, el de esa.
+  assert.deepEqual((await ver()).audio, { id: "CA-nueva", seconds: 180 });
+  assert.deepEqual((await ver("a1", "?call=CA-vieja")).audio, { id: "CA-vieja", seconds: 95 });
+  // El de otra persona no se puede pedir por acá.
+  await s.cv({ id: "a2", phone: "+13055550132" });
+  assert.equal((await ver("a2", "?call=CA-vieja")).audio, null);
+  await s.pedir("POST", "/app/people/a1/call", { token, body: {} });
+  aviso = await ver();
+  assert.match(aviso.status, /^HRBOT está hablando con /);
+  assert.deepEqual([aviso.can_call, aviso.can_schedule, aviso.slots], [false, false, []]);
+  assert.equal((await s.pedir("GET", "/app/people/no-existe/notice", { token })).status, 404);
+});
+
+test("un toque desde el aviso llama de día, y de noche pregunta antes", async () => {
+  await s.cv({ id: "n1", phone: "+13055550134" });
+  const token = await s.entrar(jefa.email);
+  const tocar = (body) => s.pedir("POST", "/app/people/n1/call", { token, body });
+  const primero = await tocar({ from_notice: "1" });
+  if (isLate()) {
+    assert.deepEqual([primero.status, primero.json.error], [409, "late"]);
+    assert.match(primero.json.question, /^Son las \d+:\d\d (am|pm)\. ¿Que llame igual\?$/);
+    assert.equal(twilio("Calls").length, 0);
+    assert.equal((await tocar({ from_notice: "1", sure: "1" })).status, 200);
+  } else {
+    assert.equal(primero.status, 200);
+  }
+  assert.equal(twilio("Calls").length, 1);
+});
+
+test("programar desde el aviso deja una sola llamada, en la postulación que tiene datos", async () => {
+  await s.cv({ id: "con-datos", created_at: hace(DIA), scheduled_call_at: dentro(HORA) });
+  await s.cv({ id: "vacia", cv_text: "", scheduled_call_at: dentro(2 * HORA) });
+  const token = await s.entrar(jefa.email);
+  const { slots } = (await s.pedir("GET", "/app/people/vacia/notice", { token })).json;
+  const r = await s.pedir("POST", "/app/people/vacia/schedule-call", { token, body: { at: slots[2].at } });
+  assert.deepEqual([r.status, r.json.scheduled_call_at], [200, slots[2].at]);
+  assert.match(r.json.said, /^Listo: HRBOT llama a /);
+  const { rows } = await s.db.query("SELECT id, scheduled_call_at FROM cvs WHERE scheduled_call_at IS NOT NULL");
+  assert.deepEqual(rows.map((row) => [row.id, new Date(row.scheduled_call_at).toISOString()]), [["con-datos", slots[2].at]]);
+  assert.match((await s.pedir("GET", "/app/people/vacia/notice", { token })).json.status, /^HRBOT llama /);
+  // Una hora que no sirve no borra la que ya estaba.
+  assert.equal((await s.pedir("POST", "/app/people/vacia/schedule-call", { token, body: { at: hace(HORA) } })).json.error, "bad_time");
+  assert.equal((await s.db.query("SELECT 1 FROM cvs WHERE scheduled_call_at IS NOT NULL")).rows.length, 1);
+  assert.equal(twilio("Calls").length, 0);
+});
+
+test("el aviso respeta permisos y locales", async () => {
+  await s.cv({ id: "p1", phone: "+13055550133" });
+  await s.llamada({ call_sid: "CA1", cv_id: "p1", audio_url: "db:1" });
+  const token = await s.entrar(jefa.email);
+  assert.equal((await s.pedir("GET", "/app/people/p1/notice", { token })).json.can_call, true);
+  const mira = await encargado([], "viewer");
+  const aviso = (await s.pedir("GET", "/app/people/p1/notice", { token: mira.token })).json;
+  assert.deepEqual([aviso.can_call, aviso.can_schedule, aviso.slots], [false, false, []]);
+  const at = callSlots()[1].at;
+  assert.equal((await s.pedir("POST", "/app/people/p1/schedule-call", { token: mira.token, body: { at } })).status, 403);
+  const otro = await encargado(["otro_local"]);
+  assert.equal((await s.pedir("GET", "/app/people/p1/notice", { token: otro.token })).status, 404);
+  assert.equal((await s.pedir("POST", "/app/people/p1/schedule-call", { token: otro.token, body: { at } })).status, 404);
+  assert.equal((await s.pedir("GET", "/app/people/p1/notice")).status, 401);
+  assert.equal((await s.db.query("SELECT 1 FROM cvs WHERE scheduled_call_at IS NOT NULL")).rows.length, 0);
 });
 
 test("agendar la prueba le manda un solo SMS y después pide decidir", async () => {

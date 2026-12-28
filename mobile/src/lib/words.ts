@@ -59,6 +59,7 @@ const ERRORS: Record<string, string> = {
   message_too_long: 'El mensaje es muy largo.',
   messages_send_failed: 'El mensaje no salió. Probá de nuevo.',
   onboarding_sms_failed: 'No se pudo mandar el link. Revisá que el teléfono esté bien.',
+  bad_time: 'Esa hora ya no se puede. Elegí otra.',
   no_audio: 'Esta entrevista no tiene audio.',
   db_unavailable: 'HRBOT está tardando en contestar. Probá de nuevo en un rato.',
 };

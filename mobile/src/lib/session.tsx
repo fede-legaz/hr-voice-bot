@@ -70,6 +70,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         await clearCache();
         return setMe(null);
       }
+      await token.share(saved).catch((error) => console.warn('[sesión]', error));
       // Entra al toque con lo último que se sabía; los permisos se refrescan enseguida.
       const last = await readJson<Me>(ME);
       if (last) setMe(last);

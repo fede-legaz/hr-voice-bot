@@ -9,6 +9,7 @@ const { createGate } = require("./gate");
 const { createNotifier } = require("./push");
 const people = require("./people");
 const { sourceName } = require("./sources");
+const { callSlots, clock, isLate, validCallTime, whenText } = require("./when");
 const {
   NOTICE_KINDS,
   StoreUnavailable,
@@ -54,6 +55,7 @@ function createMobileApi(deps) {
     fetchSmsConversations,
     placeOutboundCall,
     clearScheduledCall,
+    setScheduledCall,
     cvSummaryLimit = 4000,
     resolveOnboardingDocTypes,
     computeOnboardingCompletion,
@@ -316,16 +318,28 @@ function createMobileApi(deps) {
     });
   });
 
-  // Entrevista por teléfono ya mismo: la misma llamada que hace el botón del panel.
+  // Por qué HRBOT no puede llamar a esta persona, o null si puede. Dos toques seguidos, o dos
+  // personas a la vez, no pueden llamar dos veces al mismo candidato.
   const calling = new Set();
+  function callProblem(person) {
+    if (!canCall()) return { status: 503, error: "calls_unavailable" };
+    if (!person.phone) return { status: 400, error: "missing_phone" };
+    if (!person.has_text) return { status: 400, error: "missing_cv_text" };
+    if (person.in_call || calling.has(person.phone)) return { status: 409, error: "call_in_progress" };
+    return null;
+  }
+  const firstName = (person) => person.name.split(/\s+/)[0] || "esta persona";
+
+  // Entrevista por teléfono ya mismo: la misma llamada que hace el botón del panel.
   route("post", "/app/people/:id/call", "cvs_call", async (req, res) => {
     const person = await reader.loadOne(text(req.params.id), allowedOf(req));
     if (!person) return res.status(404).json({ error: "not_found" });
-    if (!canCall()) return res.status(503).json({ error: "calls_unavailable" });
-    if (!person.phone) return res.status(400).json({ error: "missing_phone" });
-    if (!person.has_text) return res.status(400).json({ error: "missing_cv_text" });
-    // Dos toques seguidos, o dos personas a la vez, no pueden llamar dos veces al mismo candidato.
-    if (person.in_call || calling.has(person.phone)) return res.status(409).json({ error: "call_in_progress" });
+    const problem = callProblem(person);
+    if (problem) return res.status(problem.status).json({ error: problem.error });
+    // Desde un aviso es un solo toque, y suena el teléfono de una persona: de noche se pregunta antes.
+    if (req.body?.from_notice && !req.body?.sure && isLate()) {
+      return res.status(409).json({ error: "late", question: `Son las ${clock(Date.now())}. ¿Que llame igual?` });
+    }
     calling.add(person.phone);
     try {
       const found = await query(
@@ -354,10 +368,56 @@ function createMobileApi(deps) {
       }
       // Si tenía una llamada programada se borra: si no, la volvería a llamar a esa hora.
       if (person.scheduled_call_at) await clearScheduledCall(person.ids);
-      return res.json({ ok: true });
+      return res.json({ ok: true, said: `HRBOT está llamando a ${firstName(person)}.` });
     } finally {
       calling.delete(person.phone);
     }
+  });
+
+  // Que llame a una hora. Queda una sola por persona: con todas sus postulaciones, llamaría una vez por cada una.
+  route("post", "/app/people/:id/schedule-call", "cvs_call", async (req, res) => {
+    if (!hasRolePermission(req.appAuth.role, "cvs_write")) return res.status(403).json({ error: "forbidden" });
+    const at = validCallTime(req.body?.at);
+    if (!at) return res.status(400).json({ error: "bad_time" });
+    const person = await reader.loadOne(text(req.params.id), allowedOf(req));
+    if (!person) return res.status(404).json({ error: "not_found" });
+    const problem = callProblem(person);
+    if (problem) return res.status(problem.status).json({ error: problem.error });
+    if (person.scheduled_call_at) await clearScheduledCall(person.ids);
+    await setScheduledCall(person.call_id, at);
+    return res.json({ ok: true, scheduled_call_at: at, said: `Listo: HRBOT llama a ${firstName(person)} ${whenText(at)}.` });
+  });
+
+  // Lo que muestra el aviso abierto (mobile/targets/abierto): en qué está la persona y qué se puede hacer
+  // ahora. Los horarios y las preguntas salen de acá para poder ajustarlos sin pasar por TestFlight.
+  route("get", "/app/people/:id/notice", null, async (req, res) => {
+    const person = await reader.loadOne(text(req.params.id), allowedOf(req));
+    if (!person) return res.status(404).json({ error: "not_found" });
+    const can = (permission) => hasRolePermission(req.appAuth.role, permission);
+    const now = Date.now();
+    const canCallNow = can("cvs_call") && !callProblem(person);
+    const canSchedule = canCallNow && can("cvs_write");
+    const heard = can("calls_audio")
+      ? await query(
+          `SELECT call_sid, duration_sec FROM calls
+           WHERE COALESCE(audio_url, '') <> ''
+             AND (cv_id = ANY($1) OR (COALESCE(cv_id, '') = '' AND COALESCE($2, '') <> '' AND phone = $2 AND COALESCE(brand_key, '') = $3))
+           ORDER BY (call_sid = $4) DESC, created_at DESC LIMIT 1`,
+          [person.ids, person.phone, person.brand_key, text(req.query?.call)]
+        )
+      : { rows: [] };
+    const audio = heard.rows[0];
+    let status = "";
+    if (person.in_call) status = `HRBOT está hablando con ${firstName(person)}.`;
+    else if (Date.parse(person.scheduled_call_at) > now) status = `HRBOT llama ${whenText(person.scheduled_call_at, now)}.`;
+    return res.json({
+      ok: true,
+      status,
+      can_call: canCallNow,
+      can_schedule: canSchedule,
+      slots: canSchedule ? callSlots(now) : [],
+      audio: audio ? { id: audio.call_sid, seconds: audio.duration_sec ?? null } : null
+    });
   });
 
   route("post", "/app/people/:id/onboarding", "onboarding_manage", async (req, res) => {

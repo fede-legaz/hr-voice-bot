@@ -4734,7 +4734,7 @@ async function notifyInterviewCompleted({ call, scoring }) {
     kind: "interviews",
     ...interviewNotice({ name: call.applicant, score, recommendation: rec, summary: scoring?.summary }),
     brand,
-    data: { person_id: cvId, ...(phone ? { phone } : {}) }
+    data: { person_id: cvId, ...(phone ? { phone } : {}), ...(callId ? { call_id: callId } : {}) }
   });
   return sendPushToAll(payload, brand);
 }
@@ -6773,6 +6773,10 @@ mobileApi = createMobileApi({
   clearScheduledCall: async (ids) => {
     applyScheduledCallState(ids, "");
     await dbQuery("UPDATE cvs SET scheduled_call_at = NULL WHERE id = ANY($1)", [ids]);
+  },
+  setScheduledCall: async (id, at) => {
+    applyScheduledCallState([id], at);
+    await dbQuery("UPDATE cvs SET scheduled_call_at = $2 WHERE id = $1", [id, at]);
   },
   cvSummaryLimit: CV_CHAR_LIMIT,
   resolveOnboardingDocTypes: resolveOnboardingRowDocTypes,

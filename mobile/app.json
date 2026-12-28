@@ -4,7 +4,7 @@
     "slug": "hrbot",
     "owner": "yes-restaurants",
     "scheme": "hrbot",
-    "version": "1.1.1",
+    "version": "1.2.0",
     "runtimeVersion": {
       "policy": "fingerprint"
     },
@@ -19,6 +19,12 @@
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "CFBundleDevelopmentRegion": "es"
+      },
+      "entitlements": {
+        "keychain-access-groups": [
+          "$(AppIdentifierPrefix)us.yesbot.hrbot",
+          "$(AppIdentifierPrefix)us.yesbot.hrbot.compartido"
+        ]
       }
     },
     "web": {
