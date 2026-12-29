@@ -1,6 +1,7 @@
 "use strict";
 
 const path = require("path");
+const { isPublicKey } = require("../lib/private-files");
 const fs = require("fs");
 const crypto = require("crypto");
 const express = require("express");
@@ -283,6 +284,7 @@ function createPortalRouter(options = {}) {
   const saveCvEntry = typeof options.saveCvEntry === "function" ? options.saveCvEntry : null;
   const notifyOnApplication = typeof options.notifyOnApplication === "function" ? options.notifyOnApplication : null;
   const uploadToSpaces = typeof options.uploadToSpaces === "function" ? options.uploadToSpaces : null;
+  const resolveStoredUrl = typeof options.resolveStoredUrl === "function" ? options.resolveStoredUrl : async (url) => url;
   const useSpacesUploads = !!(uploadToSpaces && /^https?:\/\//i.test(publicUploadsBaseUrl));
   const contactPhone = String(options.contactPhone || "").trim();
   const contactName = String(options.contactName || "").trim();
@@ -658,7 +660,11 @@ function createPortalRouter(options = {}) {
     return { application, screeningAvailable };
   }
 
-  router.use(uploadsBaseUrl, express.static(uploadsDir, { fallthrough: true }));
+  // Con el almacenamiento en la nube, por acá solo salen las imágenes de los portales.
+  router.use(uploadsBaseUrl, (req, res, next) => {
+    if (useSpacesUploads && !isPublicKey(req.path)) return res.status(404).send("Not found");
+    return next();
+  }, express.static(uploadsDir, { fallthrough: true }));
 
   router.get("/apply/:slug", async (req, res) => {
     return sendPortalPage(req, res);
@@ -1327,7 +1333,12 @@ function createPortalRouter(options = {}) {
     const slug = req.query?.slug || "";
     const location = req.query?.location || "";
     const applications = await store.listApplications({ slug, location });
-    return res.json({ ok: true, applications });
+    const linked = await Promise.all(applications.map(async (app) => ({
+      ...app,
+      resume_url: await resolveStoredUrl(app.resume_url || ""),
+      photo_url: await resolveStoredUrl(app.photo_url || "")
+    })));
+    return res.json({ ok: true, applications: linked });
   });
 
   return router;

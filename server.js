@@ -9,6 +9,8 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 const { S3Client, PutObjectCommand, GetObjectCommand } = require("@aws-sdk/client-s3");
 const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
+const { readConsent } = require("./lib/consent");
+const { cleanKey, closeOldFiles, isPublicKey } = require("./lib/private-files");
 const webpush = require("web-push");
 const { createPortalRouter } = require("./portal");
 const { createMobileApi } = require("./mobile-api");
@@ -1626,7 +1628,11 @@ async function assistantFetchPortalApps({ allowedBrands, brandFilters, limit, qP
   const allowed = Array.isArray(allowedBrands) && allowedBrands.length
     ? filtered.filter((item) => allowedBrands.includes(item.brandKey || brandKey(item.brand || "")))
     : filtered;
-  return allowed.slice(0, max).map(assistantPickPortalApp);
+  return Promise.all(allowed.slice(0, max).map(async (app) => assistantPickPortalApp({
+    ...app,
+    resume_url: await resolveStoredUrl(app.resume_url || ""),
+    photo_url: await resolveStoredUrl(app.photo_url || "")
+  })));
 }
 
 async function assistantFetchCounts({ allowedBrands }) {
@@ -4392,6 +4398,10 @@ async function runScheduledCallWorker() {
           scheduled_call_at: originalScheduledAt || ""
         });
       } catch (err) {
+        if (err.code === "opted_out") {
+          console.log("[scheduled-call] cancelled, opted out", { cvId });
+          continue;
+        }
         const retryAt = new Date(Date.now() + SCHEDULED_CALL_RETRY_MS).toISOString();
         console.error("[scheduled-call] failed", {
           cvId,
@@ -5148,6 +5158,20 @@ async function initDb() {
     console.error("[app] init failed", err);
   }
 }
+
+// Cierra una vez por arranque los archivos personales que se subieron con enlace público.
+let closedFiles = null;
+
+async function closePublicFiles() {
+  if (!s3Client || !SPACES_BUCKET || !(SPACES_PUBLIC || SPACES_PUBLIC_URL)) return;
+  const result = await closeOldFiles({ client: s3Client, bucket: SPACES_BUCKET });
+  closedFiles = { ...result, at: new Date().toISOString() };
+  console.log("[private-files] closed", closedFiles);
+}
+setTimeout(() => {
+  closePublicFiles().catch((err) => console.error("[private-files] failed", err?.message || err));
+}, 5000).unref();
+
 initDb();
 setTimeout(() => {
   runScheduledCallWorker().catch((err) => console.error("[scheduled-call] initial run failed", err));
@@ -5191,7 +5215,11 @@ function extractSpacesKeyFromUrl(value = "") {
       return "";
     }
   })() : "";
-  const path = (parsed.pathname || "").replace(/^\/+/, "");
+  const path = cleanKey(parsed.pathname);
+  // SPACES_PUBLIC_URL puede ser un dominio propio o el CDN.
+  if (SPACES_PUBLIC_URL && value.startsWith(`${SPACES_PUBLIC_URL}/`)) {
+    return cleanKey(value.slice(SPACES_PUBLIC_URL.length + 1).split(/[?#]/)[0]);
+  }
   if (host.startsWith(`${bucket}.`)) {
     return path;
   }
@@ -5206,7 +5234,18 @@ function extractSpacesKeyFromUrl(value = "") {
   return "";
 }
 
-async function resolveStoredUrl(value, ttlSeconds = 3600) {
+// Perfil listo para mandar a una pantalla: la foto va con un enlace que vence.
+async function withPhotoLink(profile) {
+  if (!profile?.photo_url) return profile;
+  return { ...profile, photo_url: await resolveStoredUrl(profile.photo_url) };
+}
+
+// Cuánto dura un enlace: papeles de onboarding (ID, Social, I-9), una hora; CV, fotos y audios, un turno de trabajo.
+function linkSeconds(key) {
+  return cleanKey(key).startsWith("onboarding/") ? 60 * 60 : 12 * 60 * 60;
+}
+
+async function resolveStoredUrl(value, ttlSeconds = 0) {
   if (!value) return "";
   if (typeof value === "string" && value.startsWith("db:")) {
     const callSid = value.slice(3);
@@ -5217,21 +5256,21 @@ async function resolveStoredUrl(value, ttlSeconds = 3600) {
   }
   const isUrl = /^https?:\/\//i.test(value);
   if (isUrl) {
-    if (SPACES_PUBLIC || SPACES_PUBLIC_URL) return value;
     if (!s3Client || !SPACES_BUCKET) return value;
     const keyFromUrl = extractSpacesKeyFromUrl(value);
     if (!keyFromUrl) return value;
+    if ((SPACES_PUBLIC || SPACES_PUBLIC_URL) && isPublicKey(keyFromUrl)) return value;
     const cmd = new GetObjectCommand({ Bucket: SPACES_BUCKET, Key: keyFromUrl });
-    return getSignedUrl(s3Client, cmd, { expiresIn: ttlSeconds });
+    return getSignedUrl(s3Client, cmd, { expiresIn: ttlSeconds || linkSeconds(keyFromUrl) });
   }
   if (!s3Client || !SPACES_BUCKET) return value;
   const key = normalizeSpacesKey(value);
   const publicBase = getSpacesPublicBaseUrl();
-  if (publicBase) {
+  if (publicBase && isPublicKey(key)) {
     return `${publicBase}/${key}`;
   }
   const cmd = new GetObjectCommand({ Bucket: SPACES_BUCKET, Key: key });
-  return getSignedUrl(s3Client, cmd, { expiresIn: ttlSeconds });
+  return getSignedUrl(s3Client, cmd, { expiresIn: ttlSeconds || linkSeconds(key) });
 }
 
 function parseDataUrl(dataUrl) {
@@ -6688,9 +6727,7 @@ async function uploadToSpaces({ key, body, contentType }) {
     Body: body,
     ContentType: contentType || "application/octet-stream"
   };
-  if (SPACES_PUBLIC || SPACES_PUBLIC_URL) {
-    params.ACL = "public-read";
-  }
+  params.ACL = (SPACES_PUBLIC || SPACES_PUBLIC_URL) && isPublicKey(key) ? "public-read" : "private";
   await s3Client.send(new PutObjectCommand(params));
   return key;
 }
@@ -6825,7 +6862,9 @@ const portalRouter = createPortalRouter({
     return cvEntry;
   },
   notifyOnApplication: (payload) => notifyPortalApplication(payload),
-  placeScreeningCall: (payload) => placeOutboundCall(payload),
+  resolveStoredUrl,
+  // Acaba de postularse, aceptó que lo llamen y tocó el botón: es un permiso nuevo, posterior a cualquier STOP.
+  placeScreeningCall: (payload) => placeOutboundCall(payload, { freshConsent: true }),
   getRoleConfig: () => roleConfig
 });
 app.use("/", portalRouter);
@@ -6905,6 +6944,8 @@ app.post("/admin/push/unsubscribe", requireConfigOrViewer, async (req, res) => {
   }
 });
 
+app.get("/admin/private-files", requireAdminUser, (req, res) => res.json({ ok: true, result: closedFiles }));
+
 app.get("/admin/me", requireConfigOrViewer, async (req, res) => {
   if (!dbPool || !req.userEmail) {
     return res.json({
@@ -6928,7 +6969,7 @@ app.get("/admin/me", requireConfigOrViewer, async (req, res) => {
         email: user.email,
         role: normalizeUserRole(user.role),
         allowed_brands: Array.isArray(user.allowed_brands) ? user.allowed_brands : [],
-        profile_photo_url: user.profile_photo_url || ""
+        profile_photo_url: await resolveStoredUrl(user.profile_photo_url || "")
       }
     });
   } catch (err) {
@@ -6969,7 +7010,7 @@ app.put("/admin/me", requireConfigOrViewer, async (req, res) => {
         email: updated.email,
         role: normalizeUserRole(updated.role),
         allowed_brands: Array.isArray(updated.allowed_brands) ? updated.allowed_brands : [],
-        profile_photo_url: updated.profile_photo_url || ""
+        profile_photo_url: await resolveStoredUrl(updated.profile_photo_url || "")
       }
     });
   } catch (err) {
@@ -9311,6 +9352,7 @@ function renderOnboardingPageHtml(token) {
           removePhoto: 'Quitar',
           policyHint: 'Firmá la política más abajo.',
           pinInvalid: 'Clave incorrecta. Probá de nuevo.',
+          pinLocked: 'Demasiados intentos. Esperá 15 minutos y probá de nuevo.',
           pinRequired: 'Ingresá los últimos 4 dígitos de tu teléfono.',
           signatureName: 'Nombre para firma',
           signatureRequired: 'La firma es obligatoria.',
@@ -9374,6 +9416,7 @@ function renderOnboardingPageHtml(token) {
           removePhoto: 'Remove',
           policyHint: 'Sign the policy below.',
           pinInvalid: 'Incorrect PIN. Try again.',
+          pinLocked: 'Too many attempts. Wait 15 minutes and try again.',
           pinRequired: 'Enter the last 4 digits of your phone.',
           signatureName: 'Signature name',
           signatureRequired: 'Signature is required.',
@@ -9524,8 +9567,8 @@ function renderOnboardingPageHtml(token) {
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
-          if (data.error === 'pin_required' || data.error === 'pin_invalid') {
-            openPinModal(data.error === 'pin_invalid' ? t('pinInvalid') : t('pinRequired'));
+          if (['pin_required', 'pin_invalid', 'pin_locked'].includes(data.error)) {
+            openPinModal(data.error === 'pin_locked' ? t('pinLocked') : data.error === 'pin_invalid' ? t('pinInvalid') : t('pinRequired'));
           }
           throw new Error(data.detail || data.error || 'profile_failed');
         }
@@ -9910,8 +9953,8 @@ function renderOnboardingPageHtml(token) {
         const resp = await onboardFetch(withPin('/onboard/' + encodeURIComponent(TOKEN) + '/template-fields?doc_type=' + encodeURIComponent(docType)));
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
-          if (data.error === 'pin_required' || data.error === 'pin_invalid') {
-            openPinModal(data.error === 'pin_invalid' ? t('pinInvalid') : t('pinRequired'));
+          if (['pin_required', 'pin_invalid', 'pin_locked'].includes(data.error)) {
+            openPinModal(data.error === 'pin_locked' ? t('pinLocked') : data.error === 'pin_invalid' ? t('pinInvalid') : t('pinRequired'));
           }
           throw new Error(data.detail || data.error || 'template_fields_failed');
         }
@@ -10335,8 +10378,8 @@ function renderOnboardingPageHtml(token) {
             });
             const payload = await resp.json().catch(() => ({}));
             if (!resp.ok) {
-              if (payload.error === 'pin_required' || payload.error === 'pin_invalid') {
-                openPinModal(payload.error === 'pin_invalid' ? t('pinInvalid') : t('pinRequired'));
+              if (['pin_required', 'pin_invalid', 'pin_locked'].includes(payload.error)) {
+                openPinModal(payload.error === 'pin_locked' ? t('pinLocked') : payload.error === 'pin_invalid' ? t('pinInvalid') : t('pinRequired'));
               }
               throw new Error(payload.detail || payload.error || 'pdf_failed');
             }
@@ -10358,8 +10401,8 @@ function renderOnboardingPageHtml(token) {
             });
             const payload = await resp.json().catch(() => ({}));
             if (!resp.ok) {
-              if (payload.error === 'pin_required' || payload.error === 'pin_invalid') {
-                openPinModal(payload.error === 'pin_invalid' ? t('pinInvalid') : t('pinRequired'));
+              if (['pin_required', 'pin_invalid', 'pin_locked'].includes(payload.error)) {
+                openPinModal(payload.error === 'pin_locked' ? t('pinLocked') : payload.error === 'pin_invalid' ? t('pinInvalid') : t('pinRequired'));
               }
               throw new Error(payload.detail || payload.error || 'form_failed');
             }
@@ -10562,8 +10605,8 @@ function renderOnboardingPageHtml(token) {
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
-          if (data.error === 'pin_required' || data.error === 'pin_invalid') {
-            openPinModal(data.error === 'pin_invalid' ? t('pinInvalid') : t('pinRequired'));
+          if (['pin_required', 'pin_invalid', 'pin_locked'].includes(data.error)) {
+            openPinModal(data.error === 'pin_locked' ? t('pinLocked') : data.error === 'pin_invalid' ? t('pinInvalid') : t('pinRequired'));
           }
           throw new Error(data.detail || data.error || 'upload_failed');
         }
@@ -10575,8 +10618,8 @@ function renderOnboardingPageHtml(token) {
         const resp = await onboardFetch(withPin('/onboard/' + encodeURIComponent(TOKEN) + '/data'));
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
-          if (data.error === 'pin_required' || data.error === 'pin_invalid') {
-            openPinModal(data.error === 'pin_invalid' ? t('pinInvalid') : t('pinRequired'));
+          if (['pin_required', 'pin_invalid', 'pin_locked'].includes(data.error)) {
+            openPinModal(data.error === 'pin_locked' ? t('pinLocked') : data.error === 'pin_invalid' ? t('pinInvalid') : t('pinRequired'));
             return;
           }
           subEl.textContent = t('statusError');
@@ -10613,8 +10656,8 @@ function renderOnboardingPageHtml(token) {
             });
             const data = await resp.json().catch(() => ({}));
             if (!resp.ok) {
-              if (data.error === 'pin_required' || data.error === 'pin_invalid') {
-                openPinModal(data.error === 'pin_invalid' ? t('pinInvalid') : t('pinRequired'));
+              if (['pin_required', 'pin_invalid', 'pin_locked'].includes(data.error)) {
+                openPinModal(data.error === 'pin_locked' ? t('pinLocked') : data.error === 'pin_invalid' ? t('pinInvalid') : t('pinRequired'));
               }
               throw new Error(data.detail || data.error || 'ack_failed');
             }
@@ -10754,7 +10797,7 @@ app.post("/admin/onboarding/create", requirePermission("onboarding_manage"), asy
   try {
     const allowedBrands = Array.isArray(req.allowedBrands) ? req.allowedBrands : [];
     const { profile, docs, url } = await createOnboardingFromPayload(req.body || {}, allowedBrands);
-    return res.json({ ok: true, profile, docs, url });
+    return res.json({ ok: true, profile: await withPhotoLink(profile), docs, url });
   } catch (err) {
     console.error("[admin/onboarding] create failed", err);
     return res.status(Number(err.statusCode) || 400).json({ error: "onboarding_create_failed", detail: err.message });
@@ -10818,7 +10861,7 @@ app.get("/admin/onboarding/:id", requirePermission("onboarding_manage"), async (
     if (!profile) return res.status(404).json({ error: "not_found" });
     const docs = await fetchOnboardingDocs(id);
     const url = profile.public_token ? `${PUBLIC_BASE_URL}/onboard/${profile.public_token}` : "";
-    return res.json({ ok: true, profile, docs, url });
+    return res.json({ ok: true, profile: await withPhotoLink(profile), docs, url });
   } catch (err) {
     console.error("[admin/onboarding] fetch failed", err);
     return res.status(400).json({ error: "onboarding_fetch_failed", detail: err.message });
@@ -10830,7 +10873,7 @@ app.post("/admin/onboarding/:id/send-sms", requirePermission("onboarding_manage"
     const id = (req.params?.id || "").trim();
     if (!id) return res.status(400).json({ error: "missing_profile_id" });
     const profile = await sendOnboardingLinkSms(id, req.body || {});
-    return res.json({ ok: true, profile });
+    return res.json({ ok: true, profile: await withPhotoLink(profile) });
   } catch (err) {
     console.error("[admin/onboarding] sms failed", err);
     return res.status(Number(err.statusCode) || 400).json({ error: "onboarding_sms_failed", detail: err.message });
@@ -10879,7 +10922,7 @@ app.post("/admin/onboarding/:id/profile", requirePermission("onboarding_manage")
     }
     const updated = await updateOnboardingProfile(id, patch);
     const synced = await syncOnboardingCompletionState(id, { reason: "admin_profile_update" });
-    return res.json({ ok: true, profile: synced?.onboarding || updated, progress: synced?.progress || null, webhook: synced?.webhook || null });
+    return res.json({ ok: true, profile: await withPhotoLink(synced?.onboarding || updated), progress: synced?.progress || null, webhook: synced?.webhook || null });
   } catch (err) {
     console.error("[admin/onboarding] profile update failed", err);
     return res.status(400).json({ error: "onboarding_profile_failed", detail: err.message });
@@ -10925,7 +10968,7 @@ app.post("/admin/onboarding/:id/docs-sync", requirePermission("onboarding_manage
     if (!updated) return res.status(404).json({ error: "not_found" });
     const docs = await fetchOnboardingDocs(id);
     const synced = await syncOnboardingCompletionState(id, { reason: "admin_docs_sync" });
-    return res.json({ ok: true, profile: synced?.onboarding || updated, docs, progress: synced?.progress || null, webhook: synced?.webhook || null });
+    return res.json({ ok: true, profile: await withPhotoLink(synced?.onboarding || updated), docs, progress: synced?.progress || null, webhook: synced?.webhook || null });
   } catch (err) {
     console.error("[admin/onboarding] docs sync failed", err);
     return res.status(400).json({ error: "onboarding_docs_sync_failed", detail: err.message });
@@ -10997,7 +11040,7 @@ app.get("/admin/onboarding/:id/doc/:docId", requirePermission("onboarding_manage
     );
     const row = result?.rows?.[0];
     if (!row) return res.status(404).send("Not found");
-    const url = row.doc_url ? await resolveStoredUrl(row.doc_url, 24 * 60 * 60) : "";
+    const url = row.doc_url ? await resolveStoredUrl(row.doc_url, 5 * 60) : "";
     if (url) {
       return res.redirect(url);
     }
@@ -11034,6 +11077,10 @@ function getOnboardPinFromRequest(req) {
   return pin;
 }
 
+const ONBOARD_PIN_MAX_TRIES = 10;
+const ONBOARD_PIN_LOCK_MS = 15 * 60 * 1000;
+const onboardPinTries = new Map();
+
 function requireOnboardPin(req, profile) {
   const expected = last4Digits(profile?.phone || "");
   const alt = last4Digits(profile?.last_sms_phone || "");
@@ -11042,7 +11089,15 @@ function requireOnboardPin(req, profile) {
   }
   const pin = getOnboardPinFromRequest(req);
   if (!pin) return { ok: false, error: "pin_required" };
-  if (pin !== expected && pin !== alt) return { ok: false, error: "pin_invalid" };
+  // El PIN son 4 números: sin este freno, quien tenga el link los prueba todos.
+  const tries = onboardPinTries.get(profile.id);
+  const active = tries && tries.until > Date.now() ? tries : null;
+  if (active && active.count >= ONBOARD_PIN_MAX_TRIES) return { ok: false, error: "pin_locked" };
+  if (pin !== expected && pin !== alt) {
+    onboardPinTries.set(profile.id, { count: (active?.count || 0) + 1, until: Date.now() + ONBOARD_PIN_LOCK_MS });
+    return { ok: false, error: "pin_invalid" };
+  }
+  onboardPinTries.delete(profile.id);
   return { ok: true, pin };
 }
 
@@ -11065,7 +11120,7 @@ app.get("/onboard/:token/data", async (req, res) => {
       return res.status(pinCheck.error === "pin_unavailable" ? 400 : 401).json({ error: pinCheck.error });
     }
     const docs = await fetchOnboardingDocs(profile.id);
-    return res.json({ ok: true, profile, docs });
+    return res.json({ ok: true, profile: await withPhotoLink(profile), docs });
   } catch (err) {
     console.error("[onboard] data failed", err);
     return res.status(400).json({ error: "onboard_failed", detail: err.message });
@@ -11101,9 +11156,9 @@ app.post("/onboard/:token/profile", async (req, res) => {
       });
       patch.photo_url = url;
     }
-    if (!Object.keys(patch).length) return res.json({ ok: true, profile });
+    if (!Object.keys(patch).length) return res.json({ ok: true, profile: await withPhotoLink(profile) });
     const updated = await updateOnboardingProfile(profile.id, patch);
-    return res.json({ ok: true, profile: updated });
+    return res.json({ ok: true, profile: await withPhotoLink(updated) });
   } catch (err) {
     console.error("[onboard] profile failed", err);
     return res.status(400).json({ error: "onboard_profile_failed", detail: err.message });
@@ -11374,7 +11429,7 @@ app.post("/onboard/:token/ack", async (req, res) => {
     const updated = await updateOnboardingPolicyAck(profile.id, { name });
     const docs = await fetchOnboardingDocs(profile.id);
     const synced = await syncOnboardingCompletionState(profile.id, { reason: "candidate_policy_ack" });
-    return res.json({ ok: true, profile: synced?.onboarding || updated, docs, progress: synced?.progress || null });
+    return res.json({ ok: true, profile: await withPhotoLink(synced?.onboarding || updated), docs, progress: synced?.progress || null });
   } catch (err) {
     console.error("[onboard] ack failed", err);
     return res.status(400).json({ error: "onboard_ack_failed", detail: err.message });
@@ -11677,7 +11732,7 @@ app.post("/admin/cv-photo", requireConfigOrViewer, async (req, res) => {
       return res.status(400).json({ error: "spaces_not_configured" });
     }
     const key = extractSpacesKeyFromUrl(raw) || normalizeSpacesKey(raw);
-    if (!key || key.includes("..")) {
+    if (!key || key.includes("..") || !/^(cvs|portal-apps)\//.test(key)) {
       return res.status(400).json({ error: "invalid_url" });
     }
     const signedUrl = await resolveStoredUrl(key);
@@ -29466,25 +29521,6 @@ app.post("/voice", (req, res) => {
   return res.type("text/xml").send(twiml);
 });
 
-function normalizeConsentSpeech(s) {
-  if (!s) return "";
-  return s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-}
-
-function isConsentYes({ speech, digits }) {
-  const d = (digits || "").trim();
-  if (d === "1") return true;
-  const norm = normalizeConsentSpeech(speech);
-  return /\b(si|sí|ok|dale|de acuerdo|yes|sure)\b/.test(norm);
-}
-
-function isConsentNo({ speech, digits }) {
-  const d = (digits || "").trim();
-  if (d === "2") return true;
-  const norm = normalizeConsentSpeech(speech);
-  return /\b(no|prefiero no|no gracias|don'?t|do not)\b/.test(norm);
-}
-
 function buildStreamTwiml({ payload, lang }) {
   const wsUrl = xmlEscapeAttr(`${toWss(PUBLIC_BASE_URL)}/media-stream`);
   const paramTags = [
@@ -29558,12 +29594,13 @@ app.post("/consent", express.urlencoded({ extended: false }), async (req, res) =
   const callSid = req.body?.CallSid || "";
   const to = normalizePhone(req.body?.To || payload.to || "");
 
-  const yes = isConsentYes({ speech, digits });
-  const no = isConsentNo({ speech, digits });
-  const wantsEnglish = /\benglish\b/.test(normalizeConsentSpeech(speech)) || /\bingles\b/.test(normalizeConsentSpeech(speech));
+  const answer = readConsent({ speech, digits });
+  const yes = answer === "yes";
+  const no = answer === "no";
+  const wantsEnglish = lang !== "en" && /\b(english|ingl[eé]s)\b/i.test(speech);
 
   if (wantsEnglish && !yes && !no) {
-    const consentParams = new URLSearchParams({ token, attempt: String(attempt + 1), lang: "en" }).toString();
+    const consentParams = new URLSearchParams({ token, attempt: "1", lang: "en" }).toString();
     const recVarsEn = buildRecordingVars({ brand: payload.brand || DEFAULT_BRAND, role: payload.role || DEFAULT_ROLE, applicant: payload.applicant || "", lang: "en" });
     const introLine = getRecordingCopy("en", "recording_intro", DEFAULT_RECORDING_INTRO_EN, recVarsEn);
     const consentLine = getRecordingCopy("en", "recording_consent", DEFAULT_RECORDING_CONSENT_EN, recVarsEn);
@@ -29633,7 +29670,7 @@ app.post("/consent", express.urlencoded({ extended: false }), async (req, res) =
   const twiml = es
     ? `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <Gather input="speech dtmf" action="${xmlEscapeAttr(`${PUBLIC_BASE_URL}/consent?${consentParams}`)}" method="POST" timeout="5">
+  <Gather input="speech dtmf" action="${xmlEscapeAttr(`${PUBLIC_BASE_URL}/consent?${consentParams}`)}" method="POST" timeout="5" speechTimeout="auto" language="es-US" hints="si, sí, no, 1, 2">
     <Say language="es-US" voice="Polly.Lupe-Neural">${xmlEscapeAttr(confirmLine)}</Say>
   </Gather>
   <Say language="es-US" voice="Polly.Lupe-Neural">${xmlEscapeAttr(noResponseLine)}</Say>
@@ -29641,7 +29678,7 @@ app.post("/consent", express.urlencoded({ extended: false }), async (req, res) =
 </Response>`
     : `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <Gather input="speech dtmf" action="${xmlEscapeAttr(`${PUBLIC_BASE_URL}/consent?${consentParams}`)}" method="POST" timeout="5">
+  <Gather input="speech dtmf" action="${xmlEscapeAttr(`${PUBLIC_BASE_URL}/consent?${consentParams}`)}" method="POST" timeout="5" speechTimeout="auto" language="en-US" hints="yes, no, 1, 2">
     <Say language="en-US" voice="Polly.Joanna-Neural">${xmlEscapeAttr(confirmLine)}</Say>
   </Gather>
   <Say language="en-US" voice="Polly.Joanna-Neural">${xmlEscapeAttr(noResponseLine)}</Say>
@@ -30056,6 +30093,12 @@ app.post("/call", requirePermission("cvs_call"), async (req, res) => {
 
     if (!toNorm || !fromNorm) {
       return res.status(400).json({ error: "missing to/from" });
+    }
+    try {
+      await assertCanCall(toNorm);
+    } catch (err) {
+      if (err.code !== "opted_out") throw err;
+      return res.status(409).json({ error: err.message });
     }
     if (!TWILIO_ACCOUNT_SID || !TWILIO_AUTH_TOKEN || !PUBLIC_BASE_URL) {
       return res.status(500).json({ error: "twilio or base url not configured" });
@@ -31021,7 +31064,7 @@ Sos un asistente que evalúa entrevistas para restaurantes. Devolvé JSON estric
     "availability": "texto",
     "salary_expectation": "texto",
     "english_level": "none|basic|conversational|fluent|unknown",
-    "english_detail": "texto breve sobre si se pudo comunicar y cómo sonó",
+    "english_detail": "texto breve sobre si se entiende y puede atender en inglés lo que pide el puesto",
     "experience": "texto breve",
     "mobility": "yes|no|unknown",
     "stay_plan": "permanent|temporary|unknown",
@@ -31046,7 +31089,7 @@ Reglas para el análisis:
  - Permanencia: si dice que está temporal, intenta capturar cuánto tiempo (ej. “3 meses”). Si no dice nada, stay_plan=unknown.
 - Calidez = amabilidad/cercanía en el trato; bajá el score si el candidato suena seco o cortante.
 - Fluidez = claridad y continuidad al expresarse (no es inglés); bajá si se traba, responde en monosílabos o cuesta entender su disponibilidad/experiencia.
-- Inglés: detalla si pudo o no comunicarse en inglés y cómo sonó (acento/claridad). Si la entrevista fue mayormente en inglés y se comunicó bien, marcá english_level al menos "conversational" o "fluent". Si dijo "no hablo español" pero habló en inglés, NO pongas basic.
+- Inglés: detalla solo si pudo o no comunicarse en inglés para el trabajo. El acento, el origen y la forma de pronunciar no se evalúan: no los menciones en ningún campo y nunca bajes el score por eso. Si la entrevista fue mayormente en inglés y se comunicó bien, marcá english_level al menos "conversational" o "fluent". Si dijo "no hablo español" pero habló en inglés, NO pongas basic.
 Si la entrevista no aporta datos claros, devolvé recommendation="review", score <= 30, y marcá todos los campos dudosos como "unknown". Red_flags puede ser vacío. Usa español neutro en summary y key_points.`;
 }
 
@@ -32537,7 +32580,7 @@ async function fetchOnboardingDocs(profileId) {
   const rows = result?.rows || [];
   const mapped = [];
   for (const row of rows) {
-    const docUrl = await resolveStoredUrl(row.doc_url || "", 24 * 60 * 60);
+    const docUrl = await resolveStoredUrl(row.doc_url || "");
     mapped.push({
       id: row.id,
       profile_id: row.profile_id,
@@ -33510,7 +33553,23 @@ async function getCallCvMediaUrl(call) {
   return resolveStoredUrl(cvUrl, 24 * 60 * 60);
 }
 
-async function placeOutboundCall(payload) {
+// STOP frena también las llamadas. Se mira la base además de la memoria: recién
+// arrancado el servidor, la lista en memoria todavía puede estar vacía.
+async function assertCanCall(phone) {
+  const norm = normalizePhone(phone);
+  let stopped = isSmsOptedOut(norm);
+  if (!stopped && norm && dbPool) {
+    const found = await dbPool.query("SELECT 1 FROM sms_opt_out WHERE phone = $1", [norm]);
+    stopped = found.rows.length > 0;
+  }
+  if (stopped) {
+    const err = new Error("Esta persona pidió STOP: HRBOT no la puede llamar. Tiene que responder START o YES.");
+    err.code = "opted_out";
+    throw err;
+  }
+}
+
+async function placeOutboundCall(payload, { freshConsent = false } = {}) {
   const data = payload || {};
   const {
     to,
@@ -33537,6 +33596,7 @@ async function placeOutboundCall(payload) {
   const englishReqBool = resolveEnglishRequired(brand, roleClean, data);
 
   if (!toNorm || !fromNorm) throw new Error("missing to/from");
+  if (!freshConsent) await assertCanCall(toNorm);
   if (!TWILIO_ACCOUNT_SID || !TWILIO_AUTH_TOKEN || !PUBLIC_BASE_URL) {
     throw new Error("twilio or base url not configured");
   }

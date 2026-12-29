@@ -379,6 +379,7 @@ function createMobileApi(deps) {
           custom_question_mode: cv.custom_question_mode || "exact"
         });
       } catch (err) {
+        if (err?.code === "opted_out") return res.status(409).json({ error: "sms_opted_out" });
         logger.error("[app] la llamada no salió", err?.message || err);
         return res.status(502).json({ error: "call_failed" });
       }
