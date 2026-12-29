@@ -1401,7 +1401,9 @@ function renderApplyPage(page, options = {}) {
 
       const photoWrap = document.createElement('div');
       const photoLabel = document.createElement('label');
-      photoLabel.textContent = t(photoCfg.label, 'Photo (optional)') + (photoCfg.required ? ' *' : '');
+      photoLabel.textContent = photoCfg.required
+        ? t(photoCfg.label, 'Photo') + ' *'
+        : t({ es: 'Foto (opcional, no influye en la selección)', en: 'Photo (optional, does not affect selection)' });
       const photoInput = document.createElement('input');
       photoInput.type = 'file';
       photoInput.accept = 'image/*';
@@ -2068,7 +2070,7 @@ function renderAdminPage(options = {}) {
           role: { label: { es: 'Puesto', en: 'Role' }, required: false, options: [] }
         },
         resume: { label: { es: 'CV (PDF)', en: 'Resume (PDF)' }, required: true },
-        photo: { label: { es: 'Foto (opcional)', en: 'Photo (optional)' }, required: false },
+        photo: { label: { es: 'Foto (opcional, no influye en la selección)', en: 'Photo (optional, does not affect selection)' }, required: false },
         questions: []
       };
     }
