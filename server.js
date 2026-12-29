@@ -13,6 +13,7 @@ const webpush = require("web-push");
 const { createPortalRouter } = require("./portal");
 const { createMobileApi } = require("./mobile-api");
 const { applicationNotice, interviewNotice, messageNotice } = require("./mobile-api/notices");
+const { cameFrom } = require("./mobile-api/sources");
 let PDFDocument;
 let StandardFonts;
 let rgb;
@@ -4658,6 +4659,7 @@ async function notifyPortalApplication({ application, page, cvId = "", cvBrand =
   if (role) bodyParts.push(role);
   const telUrl = phone ? `tel:${phone.startsWith("+") ? phone : `+${phone}`}` : "";
   if (phone) bodyParts.push(phone);
+  bodyParts.push(cameFrom(application.source));
   if (application.answers?.__referred === "yes" && application.answers?.__referred_by) {
     bodyParts.push(`Referido por ${application.answers.__referred_by}`);
   }

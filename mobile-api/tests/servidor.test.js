@@ -7,6 +7,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { after, before, beforeEach, test } = require("node:test");
 const { applicationNotice, interviewNotice, messageNotice } = require("../notices");
+const { cameFrom, sourceName } = require("../sources");
 const { callSlots, clock, isLate, validCallTime, whenText } = require("../when");
 const { levantar } = require("./arnes");
 
@@ -595,6 +596,7 @@ test("una postulación nueva avisa y abre a esa persona", async () => {
   const [aviso] = avisos();
   assert.equal(aviso.title, "Postulante Inventada se postuló");
   assert.ok(aviso.subtitle, "dice el puesto y el local");
+  assert.match(aviso.body, /^Entró directo a la página de empleos\n/);
   assert.match(aviso.body, /Mandó su CV/);
   assert.ok(!JSON.stringify([aviso.title, aviso.subtitle, aviso.body]).includes("5550170"), "el teléfono no va en la pantalla bloqueada");
   assert.equal(aviso.data.phone, "+13055550170");
@@ -607,6 +609,45 @@ test("una postulación nueva avisa y abre a esa persona", async () => {
     return resp.status === 200 && resp.json.person;
   }, "la persona del aviso");
   assert.equal(persona.name, "Postulante Inventada");
+});
+
+test("el aviso empieza diciendo de qué link vino", async () => {
+  const [lugar] = require("../../config/careers.json").locations;
+  await s.db.query("INSERT INTO portal_pages (id, slug, brand, role, content, fields) VALUES ('pg2', $1, $2, 'Camarera', '{}', $3)", [
+    lugar.page, lugar.key, JSON.stringify({ role: { options: ["Camarera"] }, locations: { options: [lugar.key] } })
+  ]);
+  const token = await s.entrar(jefa.email);
+  await s.pedir("POST", "/app/push", { token, body: { token: telefono("admin") } });
+  // Como lo manda la página de empleos: ?src=craigslist, el link de un local (/join/local/indeed) y sin etiqueta.
+  const casos = [
+    [{ source: "craigslist" }, "Vino por Craigslist", "Craigslist"],
+    [{ source: "indeed", scope_page: lugar.page }, "Vino por Indeed", "Indeed"],
+    [{}, "Entró directo a la página de empleos", "Página de empleos"]
+  ];
+  for (const [i, [link, dice, ficha]] of casos.entries()) {
+    const envio = await s.pedir("POST", "/careers/submit", {
+      body: {
+        ...link, name: `Persona ${i}`, email: `p${i}@prueba.test`, phone: `+1305555018${i}`, consent: true, answers: { __referred: "no" },
+        selections: [{ location: lugar.key, roles: ["Camarera"] }]
+      }
+    });
+    assert.equal(envio.status, 200, envio.raw);
+    const aviso = await s.until(() => avisos().find((m) => m.title === `Persona ${i} se postuló`), "aviso de postulación");
+    assert.equal(aviso.body.split("\n")[0], dice);
+    // La ficha dice lo mismo que el aviso.
+    const persona = await s.until(async () => (await s.pedir("GET", `/app/people/${aviso.data.person_id}`, { token })).json?.person, "la persona del aviso");
+    assert.equal(persona.source_name, ficha);
+  }
+});
+
+test("los nombres de dónde vino se leen bien", () => {
+  for (const [marca, nombre] of [
+    ["careers-craigslist", "Craigslist"], ["portal:campo:careers-craigslist", "Craigslist"], ["portal:campo:indeed", "Indeed"],
+    ["miami.craigslist.org", "Craigslist"], ["miami-craigslist-org", "Craigslist"], ["www-indeed-com", "Indeed"], ["careers-qr-local", "QR del local"],
+    ["careers", "Página de empleos"], ["direct", "Página de empleos"], ["portal:campo", "Página de empleos"], ["volante_71", "Volante 71"]
+  ]) assert.equal(sourceName(marca), nombre, marca);
+  assert.equal(cameFrom("careers-volante_71"), "Vino por Volante 71");
+  for (const directo of ["", null, undefined, "careers", "direct"]) assert.equal(cameFrom(directo), "Entró directo a la página de empleos");
 });
 
 test("el aviso cuenta lo que se sabe, corto y sin datos de contacto", () => {
@@ -627,9 +668,9 @@ test("el aviso cuenta lo que se sabe, corto y sin datos de contacto", () => {
   assert.deepEqual(aviso, {
     title: "Ana Inventada se postuló",
     subtitle: "Caja · Yes 71",
-    body: "Puestos: Caja, Cocina\nExperiencia: Dos años en un café\nReferido por Luis\nMandó su CV. Vino por Indeed."
+    body: "Vino por Indeed\nPuestos: Caja, Cocina\nExperiencia: Dos años en un café\nReferido por Luis\nMandó su CV"
   });
-  assert.deepEqual(applicationNotice({ application: {} }), { title: "Nueva postulación", subtitle: "", body: "No mandó CV." });
+  assert.deepEqual(applicationNotice({ application: {} }), { title: "Nueva postulación", subtitle: "", body: "Entró directo a la página de empleos\nNo mandó CV" });
   assert.deepEqual(interviewNotice({ name: "Ana Inventada", score: 82, recommendation: "advance", summary: "Tiene experiencia." }), {
     title: "Entrevista de Ana Inventada", subtitle: "82 puntos · Avanzar", body: "Tiene experiencia."
   });

@@ -40,6 +40,9 @@ function tagName(tag) {
   const key = raw.toLowerCase();
   if (!raw || key === "direct") return PORTAL;
   if (NAMES[key]) return NAMES[key];
+  // Sin etiqueta en el link queda el sitio de donde salió: "miami.craigslist.org".
+  const site = key.match(/^(?:.*[.-])?([a-z]+)[.-](?:com|org|net)$/);
+  if (site && NAMES[site[1]]) return NAMES[site[1]];
   const words = raw.replace(/[-_]+/g, " ").trim();
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
@@ -47,7 +50,8 @@ function tagName(tag) {
 function sourceName(value) {
   const raw = String(value || "").trim();
   if (!raw) return "";
-  const careers = raw.match(/^portal:[^:]+:careers(?:-(.+))?$/i);
+  // La página de empleos marca "careers" o "careers-craigslist". En el aviso llega sin el "portal:" adelante.
+  const careers = raw.match(/^(?:portal:[^:]+:)?careers(?:-(.+))?$/i);
   if (careers) return tagName(careers[1]);
   const portal = raw.match(/^portal:([^:]+)(?::(.+))?$/i);
   if (portal) return tagName(portal[2]);
@@ -56,4 +60,10 @@ function sourceName(value) {
   return tagName(raw);
 }
 
-module.exports = { sourceName };
+// Para los avisos: siempre dice algo, también cuando el link no tenía etiqueta.
+function cameFrom(value) {
+  const name = sourceName(value) || PORTAL;
+  return name === PORTAL ? "Entró directo a la página de empleos" : `Vino por ${name}`;
+}
+
+module.exports = { cameFrom, sourceName };

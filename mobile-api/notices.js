@@ -3,7 +3,7 @@
 // Qué dice cada aviso del iPhone. Solo textos: a quién le llega lo decide push.js.
 // Se ven con el teléfono bloqueado, así que acá no va ni el teléfono ni el correo del candidato.
 
-const { sourceName } = require("./sources");
+const { cameFrom } = require("./sources");
 
 const BODY = 320;
 const LINE = 90;
@@ -30,7 +30,8 @@ function applicationNotice({ application, page, role = "", brand = "" }) {
   const name = clean(application.name);
   const roles = several(application.roles);
   const places = several(application.locations);
-  const lines = [];
+  // Primero, para que se vea sin abrir el aviso y nunca quede cortado.
+  const lines = [cameFrom(application.source)];
   if (roles) lines.push(`Puestos: ${roles}`);
   if (places) lines.push(`Locales: ${places}`);
   let told = 0;
@@ -41,9 +42,7 @@ function applicationNotice({ application, page, role = "", brand = "" }) {
     told += 1;
   }
   if (answers.__referred === "yes" && answers.__referred_by) lines.push(`Referido por ${clean(answers.__referred_by)}`);
-  const sent = application.resume_url ? "Mandó su CV" : "No mandó CV";
-  const from = application.source ? sourceName(application.source) : "";
-  lines.push(from ? `${sent}. Vino por ${from}.` : `${sent}.`);
+  lines.push(application.resume_url ? "Mandó su CV" : "No mandó CV");
   return {
     title: name ? `${cut(name, 60)} se postuló` : "Nueva postulación",
     subtitle: [role, brand].map(clean).filter(Boolean).join(" · "),
