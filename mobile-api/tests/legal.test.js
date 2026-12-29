@@ -7,6 +7,7 @@ const http = require("node:http");
 const { after, before, beforeEach, test } = require("node:test");
 const { readConsent } = require("../../lib/consent");
 const { isPublicKey } = require("../../lib/private-files");
+const { resolvePhone } = require("../../lib/phones");
 const { levantar } = require("./arnes");
 
 const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -89,6 +90,8 @@ test("en la llamada: con duda repregunta, con otra duda corta, con sí entrevist
   assert.doesNotMatch(duda.first, /<Stream/);
   assert.match(duda.second, /<Hangup/);
   assert.doesNotMatch(duda.second, /<Stream/);
+  assert.match(duda.second, /3 0 5, 3 9 7, 8 8 9 7/);
+  assert.match(duda.second, /<prosody rate="120%">Si querés hablar con una persona/);
   assert.match((await contestar({ SpeechResult: "no" })).first, /<Hangup/);
   assert.match((await contestar({ SpeechResult: "sí" })).first, /<Stream/);
   assert.match((await contestar({ SpeechResult: "English" })).first, /en-US/);
@@ -151,4 +154,24 @@ test("CV y foto de una postulación se ven en el panel, aunque lo guardado sea u
   await s.db.query(`INSERT INTO portal_applications (id, slug, name, resume_url, photo_url) VALUES ('a1','campo','Ana','${bucket}/portal-apps/campo/a1/cv.pdf','')`);
   const apps = await s.pedir("GET", "/admin/portal/applications", { token: panel });
   assert.equal(await abre(apps.json.applications.find((a) => a.id === "a1").resume_url), 200);
+});
+
+test("cada local dice su teléfono y las marcas sin uno propio usan el del local de la 79", () => {
+  assert.equal(resolvePhone("campo"), "3058643669");
+  assert.equal(resolvePhone("mexi"), "7862167124");
+  assert.equal(resolvePhone("yes_71"), "3053978897");
+  assert.equal(resolvePhone("Lomito"), "7863913543");
+  assert.equal(resolvePhone("Yes! Restaurants Group"), "7869535569");
+  assert.equal(resolvePhone("campo", "(786) 555-0100"), "7865550100");
+});
+
+test("la tarjeta de Social es opcional: no deja el onboarding pendiente", async () => {
+  await s.db.query(`INSERT INTO onboarding_profiles (id, public_token, name, phone, brand, role, doc_types) VALUES ('perfil2','tok2','Leo','+13055551111','campo','Cook','[{"key":"ss","label":"Social Security","mode":"upload"}]')`);
+  const { json } = await s.pedir("GET", "/onboard/tok2/data?pin=1111");
+  const docs = json.profile.doc_types;
+  assert.equal(docs.at(-1).key, "ss");
+  assert.equal(docs.at(-1).optional, true);
+  assert.match(docs.at(-1).label, /opcional/);
+  const { json: detalle } = await s.pedir("POST", "/admin/onboarding/perfil2/docs-sync", { token: panel, body: {} });
+  assert.ok(!detalle.progress.missing_doc_keys.includes("ss"));
 });

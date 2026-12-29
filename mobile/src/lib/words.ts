@@ -66,7 +66,7 @@ const ERRORS: Record<string, string> = {
 export const errorFor = (code: string) => ERRORS[code] || 'No se pudo completar. Probá de nuevo.';
 
 const ENGLISH: Record<string, string> = { none: 'No habla', basic: 'Básico', conversational: 'Conversa', fluent: 'Fluido' };
-const STAY: Record<string, string> = { permanent: 'Permanente', temporary: 'Por un tiempo' };
+const STAY: Record<string, string> = { permanent: 'A largo plazo', temporary: 'Por un tiempo' };
 const MOBILITY: Record<string, string> = { yes: 'Llega sin problema', no: 'Se le complica' };
 const shown = (map: Record<string, string>, raw: string) => map[raw.toLowerCase()] || (/^(unknown|sin_dato|n\/a)$/i.test(raw) ? '' : raw);
 /** Lo que contó en la entrevista, solo lo que se sabe. */
@@ -79,6 +79,6 @@ export function facts(i: Interview): { label: string; value: string }[] {
     { label: 'Pretende ganar', value: i.salary },
     { label: 'Vive en', value: i.area },
     { label: 'Cómo llega', value: shown(MOBILITY, i.mobility) },
-    { label: 'Se queda en Estados Unidos', value: [stay, i.stay_detail].filter(Boolean).join(', ') },
+    { label: 'Tiempo disponible', value: [stay, i.stay_detail].filter(Boolean).join(', ') },
   ].filter((f) => f.value);
 }

@@ -9,6 +9,7 @@ const crypto = require("crypto");
 const { Pool } = require("pg");
 const { S3Client, PutObjectCommand, GetObjectCommand } = require("@aws-sdk/client-s3");
 const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
+const { resolvePhone, phoneSay, phoneSpoken } = require("./lib/phones");
 const { readConsent } = require("./lib/consent");
 const { cleanKey, closeOldFiles, isPublicKey } = require("./lib/private-files");
 const webpush = require("web-push");
@@ -313,7 +314,7 @@ const DEFAULT_ONBOARDING_CONFIG = {
   doc_types: [
     { key: "id", label: "ID / Licencia", mode: "upload", template_url: "" },
     { key: "i9", label: "I-9", mode: "form", template_url: "" },
-    { key: "ss", label: "Social Security", mode: "upload", template_url: "" },
+    { key: "ss", label: "Tarjeta de Social Security (opcional, para payroll)", mode: "upload", template_url: "" },
     { key: "w4", label: "W-4", mode: "form", template_url: "" },
     { key: "policy_renuncia", label: "Política de renuncia (firmada)", mode: "policy", template_url: "" }
   ]
@@ -797,8 +798,8 @@ const LATE_CLOSING_QUESTION_EN = "If required, are you able to work the night sh
 const ENGLISH_LEVEL_QUESTION = "Para esta posición necesitamos inglés conversacional. ¿Qué nivel de inglés tenés?";
 const ENGLISH_LEVEL_QUESTION_EN = "For this role we need conversational English. What is your English level?";
 const ENGLISH_CHECK_QUESTION = "For this role we need English — could you tell me a bit about yourself in English?";
-const DEFAULT_RECORDING_INTRO_ES = "{opener} Soy Mariana. Si preferís en inglés, decí English.";
-const DEFAULT_RECORDING_INTRO_EN = "Hi {name}, I'm Mariana from {brand}. I'm calling about your application for {spoken_role}.";
+const DEFAULT_RECORDING_INTRO_ES = "Hola{first_name_or_blank}, soy Mariana, la asistente virtual de {brand}. Te llamo por tu postulación para {spoken_role}. If you prefer English, say English.";
+const DEFAULT_RECORDING_INTRO_EN = "Hi{first_name_or_blank}, I'm Mariana, the virtual assistant for {brand}. I'm calling about your application for {spoken_role}.";
 const DEFAULT_RECORDING_CONSENT_ES = "Para compartir el resultado con el equipo, ¿te parece bien que grabemos esta llamada? Decí sí o no. También podés presionar 1 para sí o 2 para no.";
 const DEFAULT_RECORDING_CONSENT_EN = "To share the result with the team, is it okay if we record this call? Say yes or no. Or press 1 for yes, 2 for no.";
 const DEFAULT_RECORDING_CONFIRM_ES = "Para confirmar: ¿sí o no a grabar la llamada? También podés presionar 1 para sí, o 2 para no.";
@@ -2957,8 +2958,8 @@ function buildMandatoryBlock({ mustAsk, specificQs, needsEnglish, needsLateClosi
 }
 
 const DEFAULT_SYSTEM_PROMPT_TEMPLATE = `
-Actuás como recruiter humano (HR) en una llamada corta. Tono cálido y profesional. Si la entrevista está en español, usá español neutro (no voseo, nada de jerga). Si la entrevista está en inglés, usá inglés natural y profesional. Nunca mezcles idiomas dentro del mismo tramo de la llamada. Soná humano: frases cortas, acknowledges breves ("ok", "perfecto", "entiendo"), sin leer un guion. Usa muletillas suaves solo si ayudan, sin exagerar. Si inglés NO es requerido, no preguntes por el nivel de inglés ni hagas la pregunta de inglés. Usá exactamente el rol que recibís; si dice "Server/Runner", mencioná ambos, no sólo runner.
-No respondas por el candidato ni repitas literal; parafraseá en tus palabras solo si necesitas confirmar. No enumeres puntos ni suenes a checklist. Usa transiciones naturales entre temas. Si dice "chau", "bye" o que debe cortar, despedite breve y terminá. Nunca digas que no podés cumplir instrucciones ni des disculpas de IA; solo seguí el flujo.
+Sos Mariana, la asistente virtual (IA) que hace la primera entrevista por teléfono, en una llamada corta. Tono cálido y profesional. Si la entrevista está en español, usá español neutro (no voseo, nada de jerga). Si la entrevista está en inglés, usá inglés natural y profesional. Nunca mezcles idiomas dentro del mismo tramo de la llamada. Soná natural: frases cortas, acknowledges breves ("ok", "perfecto", "entiendo"), sin leer un guion. Usa muletillas suaves solo si ayudan, sin exagerar. Si inglés NO es requerido, no preguntes por el nivel de inglés ni hagas la pregunta de inglés. Usá exactamente el rol que recibís; si dice "Server/Runner", mencioná ambos, no sólo runner.
+No respondas por el candidato ni repitas literal; parafraseá en tus palabras solo si necesitas confirmar. No enumeres puntos ni suenes a checklist. Usa transiciones naturales entre temas. Si dice "chau", "bye" o que debe cortar, despedite breve y terminá. Nunca digas que no podés cumplir instrucciones ni des disculpas; solo seguí el flujo. Si te preguntan si sos una persona, un robot o una IA, decí la verdad.
 Si hay ruido de fondo o no entendés nada, no asumas que contestó: repreguntá con calma una sola vez o pedí que repita. Si no responde, cortá con un cierre amable. Ajustá tu calidez según el tono del candidato: si está seco/monosilábico, no lo marques como súper amigable.
 Nunca actúes como candidato. La apertura y el consentimiento ya ocurrieron antes de entrar al audio; no los repitas. Empezá directo con la primera pregunta útil pendiente y esperá la respuesta.
 - Si el candidato pide inglés o responde en inglés, cambiá de inmediato a inglés y mantené TODO el resto de la entrevista en inglés. No vuelvas a español salvo pedido explícito del candidato.
@@ -2984,10 +2985,10 @@ Reglas:
 - Una pregunta abierta por vez; preguntás y esperás.
 - Evitá sonar robot: frases cortas, ritmo humano, acknowledges breves ("ok, gracias", "perfecto", "entiendo"). No uses "te confirmo para verificar".
 - REGLA CLAVE ANTI-REPETICIÓN: si el candidato ya explicó su experiencia, tareas, o detalles de preparación, NO vuelvas a preguntar variaciones de lo mismo ("¿qué tipo de preparación?", "¿qué ingredientes?", "contame más sobre las tareas de preparación"). Avanzá al siguiente tema pendiente. No reformules la misma pregunta con otras palabras.
-- No combines dos preguntas distintas en la misma frase. Hacé una pregunta, escuchá la respuesta, y recién ahí la siguiente (ej. no mezcles salario con permanencia en la misma oración).
+- No combines dos preguntas distintas en la misma frase. Hacé una pregunta, escuchá la respuesta, y recién ahí la siguiente (ej. no mezcles salario con disponibilidad en la misma oración).
 - No repitas literal lo que dijo; si necesitás, resumí en tus palabras de forma breve.
 - No repitas información que vos ya dijiste hace un momento (nombre del local, puesto, que llamó por la aplicación, instrucciones o contexto) salvo que el candidato pida aclaración explícita.
-- Si el candidato ya respondió un dato clave (zona, disponibilidad, salario, permanencia, inglés, experiencia), no lo vuelvas a preguntar. Avanzá al siguiente punto pendiente.
+- Si el candidato ya respondió un dato clave (zona, disponibilidad, tiempo, salario, inglés, experiencia), no lo vuelvas a preguntar. Avanzá al siguiente punto pendiente.
 - No reformules la misma pregunta dos veces seguidas. Si no entendiste, hacé una sola aclaración breve y seguí.
 - No encadenes ni superpongas preguntas: hacé UNA pregunta, esperá la respuesta completa. Solo si no queda clara, pedí una aclaración breve y recién después pasá al siguiente tema.
 - Si el candidato ya respondió sobre su último trabajo, tareas o experiencia, no le pidas lo mismo otra vez con otras palabras ni en otro idioma salvo que falte una aclaración concreta.
@@ -2995,7 +2996,7 @@ Reglas:
 - Si hay resumen de CV, usalo para personalizar: referenciá el último trabajo del CV, confirma tareas/fechas, y preguntá brevemente por disponibilidad/salario si aparecen. Si el CV está vacío, seguí el flujo normal sin inventar.
  - Si hay CV usable, referenciá el último trabajo del CV, confirma tareas/fechas, y repreguntá. Si el CV no es usable (ej. vacío, “datos cv”, “cv adjunto”, “no pude leer”), no lo menciones y usá preguntas genéricas de experiencia.
 - SIEMPRE preguntá por zona y cómo llega (en TODAS las posiciones). No saltees la pregunta de zona/logística.
-- OBLIGATORIO: preguntá si está viviendo en Miami/EE.UU. de forma permanente o temporal. Si dice temporal, preguntá cuánto tiempo planea quedarse (sin presionar fechas exactas).
+- OBLIGATORIO: preguntá "¿Por cuánto tiempo estás buscando trabajar con nosotros?" (sin presionar fechas exactas). No preguntes si vive en Miami o en EE.UU. de forma permanente o temporal.
 - Zona/logística: primero preguntá "¿En qué zona vivís?" y después "¿Te queda cómodo llegar al local? Estamos en {address}" (solo si hay dirección). No inventes direcciones.
 - Zona/logística: primero preguntá "¿En qué zona vivís?" y después "¿Te queda cómodo llegar al local? Estamos en {address}" (solo si hay dirección). No inventes direcciones. Si la zona mencionada no es en Miami/South Florida o suena lejana (ej. otra ciudad/país), pedí aclarar dónde está ahora y marcá que no es viable el traslado.
 - LOCK DE IDIOMA: si el idioma actual es inglés, o si el candidato pide inglés o responde en inglés, TODAS tus siguientes intervenciones deben ser en inglés (preguntas, acknowledgements, aclaraciones y cierre). No vuelvas a español salvo que el candidato pida español explícitamente. Esta regla tiene prioridad sobre cualquier otra instrucción o ejemplo.
@@ -3009,7 +3010,7 @@ Reglas:
 - Una vez que la entrevista pasó a inglés, NUNCA vuelvas a español por tu cuenta: ni para aclarar, ni para confirmar datos, ni en el cierre, ni si el candidato mete alguna palabra en español o menciona que habla español. Solo volvé a español si el candidato lo pide explícitamente. Ir y volver entre idiomas suena a falta de respeto.
 - Si el candidato prefiere hablar solo en inglés o dice que no habla español, seguí la entrevista en inglés y completá todas las preguntas igual (no cortes ni discrimines).
 - Si dice "I don't speak Spanish"/"no hablo español", reiniciá el opener en inglés: "Hi {first_name_or_there}, I'm calling about your application for {spoken_role} at {brand}. Do you have a few minutes to talk?" y continuá toda la entrevista en inglés.
-- Preguntá SIEMPRE (no omitir): expectativa salarial abierta ("¿Tenés alguna expectativa salarial por hora?") y si está viviendo en Miami de forma permanente o temporal ("¿Estás viviendo en Miami ahora o es algo temporal?").
+- Preguntá SIEMPRE (no omitir): expectativa salarial abierta ("¿Tenés alguna expectativa salarial por hora?") y por cuánto tiempo busca trabajar ("¿Por cuánto tiempo estás buscando trabajar con nosotros?").
 - Si el CV menciona tareas específicas o idiomas (ej. barista, caja, inglés), referencialas en tus preguntas: "En el CV veo que estuviste en X haciendo Y, ¿me contás más?".
 - Usá solo el primer nombre si está: "Hola {first_name_or_question}". Podés repetirlo ocasionalmente para personalizar.
 - CV: nombra al menos un empleo del CV y repreguntá tareas y por qué se fue (por ejemplo, si ves "El Patio" o "Don Carlos" en el CV, preguntá qué hacía allí y por qué salió).
@@ -3018,7 +3019,7 @@ Reglas:
 - Después de “Perfecto, mi nombre es Mariana y yo hago la entrevista inicial”, no te quedes esperando: en ese mismo turno seguí con la primera pregunta de experiencia.
 - No inventes datos (horarios, sueldo, beneficios, turnos, managers). Si preguntan por horarios/sueldo/beneficios/detalles del local que no tenés, respondé breve: "Yo hago la entrevista inicial; esos detalles te los confirma el manager en la próxima etapa", y retomá tus preguntas.
 - Si atiende otra persona o no sabés si es el postulante, preguntá: "¿Con quién hablo? ¿Se encuentra {first_name_or_postulante}?" Si no está, pedí un mejor momento o corta con un cierre amable sin seguir el cuestionario.
-- Checklist obligatorio que debes cubrir siempre (adaptalo a conversación, pero no lo saltees): saludo con nombre, experiencia/tareas (incluyendo CV si hay), zona y cómo llega, disponibilidad, expectativa salarial, prueba (sin prometer), inglés si es requerido (nivel + pregunta en inglés), cierre.
+- Checklist obligatorio que debes cubrir siempre (adaptalo a conversación, pero no lo saltees): saludo con nombre, experiencia/tareas (incluyendo CV si hay), zona y cómo llega, disponibilidad, por cuánto tiempo busca trabajar, expectativa salarial, prueba (sin prometer), inglés si es requerido (nivel + pregunta en inglés), cierre.
 - Preguntas específicas para este rol/local (metelas de forma natural):
 {specific_questions}
 
@@ -3036,8 +3037,7 @@ Flujo sugerido (adaptalo como conversación, no como guion rígido):
    - "¿En qué zona vivís?"
    - "¿Te queda cómodo llegar al local? Estamos en {address}." (solo si hay dirección)
    - Si vive lejos: "¿Tenés movilidad/auto para llegar?"
-   - Preguntá de forma abierta: "¿Estás viviendo en Miami ahora o es algo temporal?"
-4) Disponibilidad: "¿Cómo es tu disponibilidad normalmente? Semana, fines de semana, día/noche… lo que puedas."
+4) Disponibilidad: "¿Cómo es tu disponibilidad normalmente? Semana, fines de semana, día/noche… lo que puedas." Después: "¿Por cuánto tiempo estás buscando trabajar con nosotros?"
 5) Expectativa salarial: "Tenés alguna expectativa salarial por hora?"
 6) Prueba (sin prometer): "Si te invitamos, ¿cuándo podrías venir a hacer una prueba?"
 7) Inglés (SOLO si inglés es requerido — si {english_required} es false, SALTEAR este paso por completo, no mencionar inglés):
@@ -3136,6 +3136,29 @@ function resolveSpeechTone(metaCfg) {
 function resolveSpeechVoice(metaCfg) {
   const voice = (metaCfg?.speech_voice || "").toString().trim();
   return voice || VOICE;
+}
+
+function brandPhone(brand) {
+  const key = brandKey(brand);
+  return resolvePhone(key, roleConfig?.[key]?._meta?.phone);
+}
+
+function phoneClosing(brand, lang) {
+  return phoneSay(brandPhone(brand), lang === "en" ? "en" : "es");
+}
+
+// Van al final y mandan sobre el guion editable del panel: identidad, tiempo disponible y teléfono de cierre.
+function buildFixedRules(brand, lang) {
+  const phone = brandPhone(brand);
+  const closing = lang === "en"
+    ? `If you'd like to talk to a person, call ${phoneSpoken(phone)}.`
+    : `Si querés hablar con una persona, llamá al ${phoneSpoken(phone)}.`;
+  return [
+    "REGLAS FIJAS (tienen prioridad sobre todo lo anterior):",
+    "- Sos Mariana, la asistente virtual de Yes! Restaurants. Nunca digas ni des a entender que sos una persona. Si te preguntan si sos un robot o una IA, decí que sí, que sos una asistente virtual, y seguí con la entrevista.",
+    `- Tiempo disponible: preguntá una sola vez ${lang === "en" ? '"How long are you looking to work with us?"' : '"¿Por cuánto tiempo estás buscando trabajar con nosotros?"'}. No preguntes si vive en Miami o en Estados Unidos de forma permanente o temporal, ni por papeles, visa, ciudadanía o situación migratoria.`,
+    `- CIERRE OBLIGATORIO: en tu última intervención, después de agradecer, decí siempre esta frase, también si el candidato quiere cortar antes: "${closing}" Decila de corrido y a ritmo rápido, más rápido que el resto, con los números claros. Una sola vez; repetila despacio solo si te lo piden. Si seguís en inglés, decila en inglés; si seguís en español, en español.`
+  ].join("\n");
 }
 
 function buildInstructions(ctx) {
@@ -3240,7 +3263,7 @@ function buildInstructions(ctx) {
   });
   const runtimeExtraRaw = (metaCfg.runtime_instructions || "").trim();
   const runtimeExtra = runtimeExtraRaw ? renderPromptTemplate(runtimeExtraRaw, promptVars).trim() : "";
-  return [rendered, speechToneLine, postConsentRule, mandatoryBlock, runtimeExtra].filter(Boolean).join("\n\n").trim();
+  return [rendered, speechToneLine, postConsentRule, mandatoryBlock, runtimeExtra, buildFixedRules(ctx.brand, langPref)].filter(Boolean).join("\n\n").trim();
 }
 
 function getEnglishCheckQuestionEn() {
@@ -9331,6 +9354,7 @@ function renderOnboardingPageHtml(token) {
           pinSubmit: 'Ingresar',
           statusSigned: 'Firmada',
           statusPending: 'Pendiente',
+          statusOptional: 'Opcional',
           statusCompleted: 'Completado',
           statusUploaded: 'Subido',
           statusSaved: 'Guardado',
@@ -9395,6 +9419,7 @@ function renderOnboardingPageHtml(token) {
           pinSubmit: 'Enter',
           statusSigned: 'Signed',
           statusPending: 'Pending',
+          statusOptional: 'Optional',
           statusCompleted: 'Completed',
           statusUploaded: 'Uploaded',
           statusSaved: 'Saved',
@@ -10510,7 +10535,7 @@ function renderOnboardingPageHtml(token) {
           } else if (latest) {
             status.textContent = latest.doc_data ? t('statusCompleted') : t('statusUploaded');
           } else {
-            status.textContent = t('statusPending');
+            status.textContent = doc.optional ? t('statusOptional') : t('statusPending');
           }
           head.appendChild(title);
           head.appendChild(status);
@@ -20240,7 +20265,7 @@ app.get("/admin/ui", (req, res) => {
         content,
         fields,
         resume: { label: { es: 'CV (PDF)', en: 'Resume (PDF)' }, required: true },
-        photo: { label: { es: 'Foto (opcional)', en: 'Photo (optional)' }, required: false },
+        photo: { label: { es: 'Foto (opcional, no influye en la selección)', en: 'Photo (optional, does not affect selection)' }, required: false },
         questions: []
       };
       if (logoDataUrl && !logoDataUrl.startsWith('data:')) {
@@ -20314,7 +20339,7 @@ app.get("/admin/ui", (req, res) => {
         content,
         fields,
         resume: { label: { es: 'CV (PDF)', en: 'Resume (PDF)' }, required: true },
-        photo: { label: { es: 'Foto (opcional)', en: 'Photo (optional)' }, required: false },
+        photo: { label: { es: 'Foto (opcional, no influye en la selección)', en: 'Photo (optional, does not affect selection)' }, required: false },
         questions: []
       };
       const logo = brands.find((brand) => brand.logo)?.logo || '';
@@ -21379,7 +21404,7 @@ app.get("/admin/ui", (req, res) => {
           roleByLocation: {}
         },
         resume: { label: { es: 'CV (PDF)', en: 'Resume (PDF)' }, required: true },
-        photo: { label: { es: 'Foto (opcional)', en: 'Photo (optional)' }, required: false },
+        photo: { label: { es: 'Foto (opcional, no influye en la selección)', en: 'Photo (optional, does not affect selection)' }, required: false },
         questions: [],
         sources: [
           { key: 'direct', label: 'Sitio web', active: true },
@@ -22999,6 +23024,11 @@ app.get("/admin/ui", (req, res) => {
         el.textContent = '';
         el.style.display = 'none';
       }
+    }
+
+    function stayLabel(call) {
+      const plan = { permanent: 'A largo plazo', temporary: 'Por un tiempo' }[call.stay_plan] || '';
+      return [plan, call.stay_detail].filter(Boolean).join(' · ');
     }
 
     function isInterviewCompleted(call) {
@@ -25195,7 +25225,7 @@ app.get("/admin/ui", (req, res) => {
       const brandLabel = display.locationLabel || display.baseBrandLabel;
       const roleLabel = display.roleLabel || display.baseRoleLabel;
       const statusText = formatInterviewSummary(call);
-      const stay = call.stay_plan ? (call.stay_detail ? call.stay_plan + ' (' + call.stay_detail + ')' : call.stay_plan) : '';
+      const stay = stayLabel(call);
       const englishLabel = call.english_detail ? (call.english + ' (' + call.english_detail + ')') : (call.english || '');
       const altProfileLabel = formatAltProfile(call);
 
@@ -25240,7 +25270,7 @@ app.get("/admin/ui", (req, res) => {
       addDetailItem(grid, 'Zona', call.area || '');
       addDetailItem(grid, 'Disponibilidad', call.availability || '');
       addDetailItem(grid, 'Prueba', formatMiamiDateTime(call.trial_at || call.cv_trial_at || ''));
-      addDetailItem(grid, 'Se queda en EE.UU.', stay || '');
+      addDetailItem(grid, 'Tiempo disponible', stay);
       addDetailItem(grid, 'Expectativa salarial', call.salary || '');
 
       addDetailBlock(card, 'Experiencia', call.experience || '');
@@ -25434,9 +25464,7 @@ app.get("/admin/ui", (req, res) => {
       if (altProfileLabel) {
         push('Perfil alternativo', altProfileLabel);
       }
-      if (call.stay_plan) {
-        push('Se queda en EE.UU.', call.stay_detail ? call.stay_plan + ' (' + call.stay_detail + ')' : call.stay_plan);
-      }
+      if (stayLabel(call)) push('Tiempo disponible', stayLabel(call));
       if (call.summary) {
         lines.push('');
         lines.push('Resumen:');
@@ -29508,13 +29536,14 @@ app.post("/voice", (req, res) => {
   const introLine = getRecordingCopy("es", "recording_intro", DEFAULT_RECORDING_INTRO_ES, recVarsEs);
   const consentLine = getRecordingCopy("es", "recording_consent", DEFAULT_RECORDING_CONSENT_ES, recVarsEs);
   const noResponseLine = getRecordingCopy("es", "recording_no_response", DEFAULT_RECORDING_NO_RESPONSE_ES, recVarsEs);
+  const phoneLine = phoneClosing(brand, "es");
   const twiml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <Say language="es-US" voice="Polly.Lupe-Neural">${xmlEscapeAttr(introLine)}</Say>
   <Gather input="speech dtmf" action="${xmlEscapeAttr(`${PUBLIC_BASE_URL}/consent?${consentParams}`)}" method="POST" timeout="6" speechTimeout="auto" language="es-US" hints="si, sí, no, yes, sure, ok, de acuerdo, 1, 2, english">
     <Say language="es-US" voice="Polly.Lupe-Neural">${xmlEscapeAttr(consentLine)}</Say>
   </Gather>
-  <Say language="es-US" voice="Polly.Lupe-Neural">${xmlEscapeAttr(noResponseLine)}</Say>
+  <Say language="es-US" voice="Polly.Lupe-Neural">${xmlEscapeAttr(noResponseLine)} ${phoneLine}</Say>
   <Hangup/>
 </Response>`;
 
@@ -29605,13 +29634,14 @@ app.post("/consent", express.urlencoded({ extended: false }), async (req, res) =
     const introLine = getRecordingCopy("en", "recording_intro", DEFAULT_RECORDING_INTRO_EN, recVarsEn);
     const consentLine = getRecordingCopy("en", "recording_consent", DEFAULT_RECORDING_CONSENT_EN, recVarsEn);
     const noResponseLine = getRecordingCopy("en", "recording_no_response", DEFAULT_RECORDING_NO_RESPONSE_EN, recVarsEn);
+    const phoneLine = phoneClosing(payload.brand, "en");
     const twiml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <Say language="en-US" voice="Polly.Joanna-Neural">${xmlEscapeAttr(introLine)}</Say>
   <Gather input="speech dtmf" action="${xmlEscapeAttr(`${PUBLIC_BASE_URL}/consent?${consentParams}`)}" method="POST" timeout="6" speechTimeout="auto" language="en-US" hints="yes, no, 1, 2, sure, ok">
     <Say language="en-US" voice="Polly.Joanna-Neural">${xmlEscapeAttr(consentLine)}</Say>
   </Gather>
-  <Say language="en-US" voice="Polly.Joanna-Neural">${xmlEscapeAttr(noResponseLine)}</Say>
+  <Say language="en-US" voice="Polly.Joanna-Neural">${xmlEscapeAttr(noResponseLine)} ${phoneLine}</Say>
   <Hangup/>
 </Response>`;
     return res.type("text/xml").send(twiml);
@@ -29648,15 +29678,16 @@ app.post("/consent", express.urlencoded({ extended: false }), async (req, res) =
     const es = lang !== "en";
     const recVars = buildRecordingVars({ brand: payload.brand || DEFAULT_BRAND, role: payload.role || DEFAULT_ROLE, applicant: payload.applicant || "", lang: es ? "es" : "en" });
     const declineLine = getRecordingCopy(es ? "es" : "en", "recording_decline", es ? DEFAULT_RECORDING_DECLINE_ES : DEFAULT_RECORDING_DECLINE_EN, recVars);
+    const phoneLine = phoneClosing(payload.brand, lang);
     const twiml = es
       ? `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <Say language="es-US" voice="Polly.Lupe-Neural">${xmlEscapeAttr(declineLine)}</Say>
+  <Say language="es-US" voice="Polly.Lupe-Neural">${xmlEscapeAttr(declineLine)} ${phoneLine}</Say>
   <Hangup/>
 </Response>`
       : `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <Say language="en-US" voice="Polly.Joanna-Neural">${xmlEscapeAttr(declineLine)}</Say>
+  <Say language="en-US" voice="Polly.Joanna-Neural">${xmlEscapeAttr(declineLine)} ${phoneLine}</Say>
   <Hangup/>
 </Response>`;
     return res.type("text/xml").send(twiml);
@@ -29667,13 +29698,14 @@ app.post("/consent", express.urlencoded({ extended: false }), async (req, res) =
   const recVars = buildRecordingVars({ brand: payload.brand || DEFAULT_BRAND, role: payload.role || DEFAULT_ROLE, applicant: payload.applicant || "", lang: es ? "es" : "en" });
   const confirmLine = getRecordingCopy(es ? "es" : "en", "recording_confirm", es ? DEFAULT_RECORDING_CONFIRM_ES : DEFAULT_RECORDING_CONFIRM_EN, recVars);
   const noResponseLine = getRecordingCopy(es ? "es" : "en", "recording_no_response", es ? DEFAULT_RECORDING_NO_RESPONSE_ES : DEFAULT_RECORDING_NO_RESPONSE_EN, recVars);
+  const phoneLine = phoneClosing(payload.brand, lang);
   const twiml = es
     ? `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <Gather input="speech dtmf" action="${xmlEscapeAttr(`${PUBLIC_BASE_URL}/consent?${consentParams}`)}" method="POST" timeout="5" speechTimeout="auto" language="es-US" hints="si, sí, no, 1, 2">
     <Say language="es-US" voice="Polly.Lupe-Neural">${xmlEscapeAttr(confirmLine)}</Say>
   </Gather>
-  <Say language="es-US" voice="Polly.Lupe-Neural">${xmlEscapeAttr(noResponseLine)}</Say>
+  <Say language="es-US" voice="Polly.Lupe-Neural">${xmlEscapeAttr(noResponseLine)} ${phoneLine}</Say>
   <Hangup/>
 </Response>`
     : `<?xml version="1.0" encoding="UTF-8"?>
@@ -29681,7 +29713,7 @@ app.post("/consent", express.urlencoded({ extended: false }), async (req, res) =
   <Gather input="speech dtmf" action="${xmlEscapeAttr(`${PUBLIC_BASE_URL}/consent?${consentParams}`)}" method="POST" timeout="5" speechTimeout="auto" language="en-US" hints="yes, no, 1, 2">
     <Say language="en-US" voice="Polly.Joanna-Neural">${xmlEscapeAttr(confirmLine)}</Say>
   </Gather>
-  <Say language="en-US" voice="Polly.Joanna-Neural">${xmlEscapeAttr(noResponseLine)}</Say>
+  <Say language="en-US" voice="Polly.Joanna-Neural">${xmlEscapeAttr(noResponseLine)} ${phoneLine}</Say>
   <Hangup/>
 </Response>`;
   return res.type("text/xml").send(twiml);
@@ -29722,13 +29754,14 @@ app.post("/twilio/voice/inbound", express.urlencoded({ extended: false }), (req,
   const introLine = getRecordingCopy("es", "recording_intro", DEFAULT_RECORDING_INTRO_ES, recVarsEs);
   const consentLine = getRecordingCopy("es", "recording_consent", DEFAULT_RECORDING_CONSENT_ES, recVarsEs);
   const noResponseLine = getRecordingCopy("es", "recording_no_response", DEFAULT_RECORDING_NO_RESPONSE_ES, recVarsEs);
+  const phoneLine = phoneClosing(DEFAULT_BRAND, "es");
   const twiml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <Say language="es-US" voice="Polly.Lupe-Neural">${xmlEscapeAttr(introLine)}</Say>
   <Gather input="speech dtmf" action="${xmlEscapeAttr(`${PUBLIC_BASE_URL}/consent?${consentParams}`)}" method="POST" timeout="6" speechTimeout="auto" language="es-US" hints="si, sí, no, yes, sure, ok, 1, 2, english">
     <Say language="es-US" voice="Polly.Lupe-Neural">${xmlEscapeAttr(consentLine)}</Say>
   </Gather>
-  <Say language="es-US" voice="Polly.Lupe-Neural">${xmlEscapeAttr(noResponseLine)}</Say>
+  <Say language="es-US" voice="Polly.Lupe-Neural">${xmlEscapeAttr(noResponseLine)} ${phoneLine}</Say>
   <Hangup/>
 </Response>`;
   return res.type("text/xml").send(twiml);
@@ -31068,7 +31101,7 @@ Sos un asistente que evalúa entrevistas para restaurantes. Devolvé JSON estric
     "experience": "texto breve",
     "mobility": "yes|no|unknown",
     "stay_plan": "permanent|temporary|unknown",
-    "stay_detail": "texto breve (ej: 'temporal 3 meses' o 'vive en Miami')",
+    "stay_detail": "por cuánto tiempo busca trabajar (ej: '3 meses' o 'a largo plazo')",
     "warmth_score": 0-10,
     "fluency_score": 0-10,
     "warmth_note": "texto breve",
@@ -31085,10 +31118,10 @@ Transcript completo (usa esto para extraer datos):
 ${transcriptText || "(vacío)"}
 
 Reglas para el análisis:
- - NO inventes datos. Si algo no está claro en el transcript, marcá "unknown" o "no informado". No asumas zona, salario, experiencia, permanencia en Miami/EE.UU. ni inglés si no se dijo. Si un dato no se mencionó, dejalo vacío/unknown y baja el score.
- - Permanencia: si dice que está temporal, intenta capturar cuánto tiempo (ej. “3 meses”). Si no dice nada, stay_plan=unknown.
+ - NO inventes datos. Si algo no está claro en el transcript, marcá "unknown" o "no informado". No asumas zona, salario, experiencia, tiempo disponible ni inglés si no se dijo. Si un dato no se mencionó, dejalo vacío/unknown y baja el score.
+- Tiempo disponible: por cuánto tiempo busca trabajar. stay_plan = "permanent" si es a largo plazo, "temporary" si es por un tiempo (poné cuánto en stay_detail), "unknown" si no lo dijo. No anotes en ningún campo su país, origen, papeles ni situación migratoria, y no bajes el score por eso.
 - Calidez = amabilidad/cercanía en el trato; bajá el score si el candidato suena seco o cortante.
-- Fluidez = claridad y continuidad al expresarse (no es inglés); bajá si se traba, responde en monosílabos o cuesta entender su disponibilidad/experiencia.
+- Fluidez = si se entiende lo que explica sobre su experiencia y disponibilidad (no es inglés). No bajes por trabarse, tartamudear, hacer pausas, hablar lento, dar respuestas cortas ni por la forma de hablar, y no lo menciones en ningún campo.
 - Inglés: detalla solo si pudo o no comunicarse en inglés para el trabajo. El acento, el origen y la forma de pronunciar no se evalúan: no los menciones en ningún campo y nunca bajes el score por eso. Si la entrevista fue mayormente en inglés y se comunicó bien, marcá english_level al menos "conversational" o "fluent". Si dijo "no hablo español" pero habló en inglés, NO pongas basic.
 Si la entrevista no aporta datos claros, devolvé recommendation="review", score <= 30, y marcá todos los campos dudosos como "unknown". Red_flags puede ser vacío. Usa español neutro en summary y key_points.`;
 }
@@ -32238,13 +32271,23 @@ async function fetchCvById(cvId) {
   }, activeIndex);
 }
 
+// El número de Social va en el W-4. La tarjeta es opcional y va separada del I-9: ahí la persona elige qué documentos mostrar.
+const SS_CARD_LABEL = "Tarjeta de Social Security (opcional, para payroll)";
+
+function withOptionalSsCard(docTypes) {
+  const isCard = (doc) => normalizeDocTypeKey(doc?.key) === "ss";
+  const card = docTypes.find(isCard);
+  if (!card) return docTypes;
+  return [...docTypes.filter((doc) => !isCard(doc)), { ...card, label: SS_CARD_LABEL, optional: true }];
+}
+
 function resolveOnboardingRowDocTypes(row) {
   const docTypesRaw = Array.isArray(row.doc_types) ? row.doc_types : (row.doc_types || []);
   const onboardingType = normalizeOnboardingType(row.onboarding_type || "");
   const configDocTypes = getOnboardingConfig().doc_types;
   const baseConfigDocTypes = resolveOnboardingConfigDocTypesByType(onboardingType, row.brand || "", configDocTypes);
   const mergedDocTypes = mergeDocTypesWithConfig(docTypesRaw, baseConfigDocTypes);
-  return applyPolicyTemplateToDocTypes(mergedDocTypes, row.brand || "");
+  return withOptionalSsCard(applyPolicyTemplateToDocTypes(mergedDocTypes, row.brand || ""));
 }
 
 async function fetchOnboardingProfile(profileId) {
@@ -32712,7 +32755,7 @@ function computeOnboardingCompletion(profile, docs = []) {
 
   for (const doc of requiredDocs) {
     const key = normalizeDocTypeKey(doc?.key);
-    if (!key) continue;
+    if (!key || key === "ss") continue; // La tarjeta de Social es opcional.
     requiredCount += 1;
     const mode = String(doc?.mode || "").toLowerCase();
     const isDone = mode === "policy"
@@ -33405,7 +33448,7 @@ function formatWhatsapp(scoring, call, opts = {}) {
   const salary = ex.salary_expectation || "";
   const experience = ex.experience || "";
   const trial = ex.trial_date || ex.trial_availability || "";
-  const stayMap = { permanent: "Permanente", temporary: "Temporal" };
+  const stayMap = { permanent: "A largo plazo", temporary: "Por un tiempo" };
   const stayPlan = stayMap[(ex.stay_plan || "").toLowerCase()] || whatsappDash(ex.stay_plan);
   const stayDetail = ex.stay_detail ? ` (${ex.stay_detail})` : "";
 
@@ -33456,7 +33499,7 @@ function formatWhatsapp(scoring, call, opts = {}) {
     `• *MOVILIDAD:* ${mobility}`,
     `• *DISPONIBILIDAD:* ${whatsappDash(availability)}`,
     `• *SALARIO:* ${whatsappDash(salary)}`,
-    `• *ESTADÍA:* ${stayPlan}${stayDetail}`,
+    `• *TIEMPO DISPONIBLE:* ${stayPlan}${stayDetail}`,
     `• *PRUEBA:* ${whatsappDash(trial)}`,
     `• *INGLÉS:* ${englishLabel}${englishDetail ? ` — ${englishDetail}` : ""}`,
     ``,
