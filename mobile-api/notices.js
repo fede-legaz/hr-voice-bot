@@ -4,6 +4,7 @@
 // Se ven con el teléfono bloqueado, así que acá no va ni el teléfono ni el correo del candidato.
 
 const { cameFrom } = require("./sources");
+const { shortWhen } = require("./when");
 
 const BODY = 320;
 const LINE = 90;
@@ -52,15 +53,25 @@ function applicationNotice({ application, page, role = "", brand = "" }) {
 
 const ADVICE = { advance: "Avanzar", reject: "No avanzar" };
 
+const isKnown = (score) => score !== "" && score !== null && score !== undefined;
+
+// Lo que se agrega arriba de todo en el aviso de una postulación cuando HRBOT ya llamó (updates.js).
+function callStatus({ at, ended = false, outcome = "", score }) {
+  const when = shortWhen(at);
+  if (ended && outcome === "NO_ANSWER") return `HRBOT llamó y no contestó (${when})`;
+  if (ended && isKnown(score)) return `HRBOT ya hizo la entrevista: ${score} puntos`;
+  if (ended && outcome && outcome !== "TRANSCRIPTION_FAILED") return `HRBOT llamó, pero no se completó la entrevista (${when})`;
+  return `HRBOT ya llamó (${when})`;
+}
+
 function interviewNotice({ name, score, recommendation, summary }) {
-  const known = score !== "" && score !== null && score !== undefined;
   return {
     title: `Entrevista de ${cut(clean(name) || "un candidato", 60)}`,
-    subtitle: [known ? `${score} puntos` : "", recommendation ? ADVICE[recommendation] || "Revisar" : ""].filter(Boolean).join(" · "),
+    subtitle: [isKnown(score) ? `${score} puntos` : "", recommendation ? ADVICE[recommendation] || "Revisar" : ""].filter(Boolean).join(" · "),
     body: cut(clean(summary), BODY) || "Tocá para ver cómo le fue."
   };
 }
 
 const messageNotice = ({ from, text }) => ({ title: from, body: cut(clean(text), BODY) });
 
-module.exports = { applicationNotice, interviewNotice, messageNotice };
+module.exports = { applicationNotice, callStatus, interviewNotice, messageNotice };

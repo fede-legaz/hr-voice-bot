@@ -13,7 +13,11 @@ const available = Platform.OS !== 'web' && !DEMO;
 
 if (available) {
   Notifications.setNotificationHandler({
-    handleNotification: async () => ({ shouldPlaySound: true, shouldSetBadge: false, shouldShowBanner: true, shouldShowList: true }),
+    handleNotification: async ({ request }) => {
+      // Uno que ya había llegado y se puso al día (HRBOT ya llamó): cambia en la lista, sin cartel ni sonido.
+      const fresh = !request.content.data?.update;
+      return { shouldPlaySound: fresh, shouldSetBadge: false, shouldShowBanner: fresh, shouldShowList: true };
+    },
   });
   void setUpButtons().catch((error) => console.warn('[avisos]', error));
 }
@@ -113,6 +117,8 @@ export function usePushTaps(enabled: boolean) {
       if (key === handled) return;
       handled = key;
       router.push(target);
+      // Al tocarlo, iPhone lo saca de la lista: que HRBOT no lo actualice acá, porque volvería a aparecer.
+      if (data?.kind === 'applications') void api('/app/push/opened', { body: { person_id: data.person_id } }).catch(() => {});
       if (response.actionIdentifier === 'cv') void openCv(target).catch((error) => console.warn('[avisos]', error));
     };
     open(Notifications.getLastNotificationResponse());

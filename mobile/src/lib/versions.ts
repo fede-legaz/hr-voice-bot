@@ -2,6 +2,10 @@
  *  tiene que ser igual a `version` en app.json y package.json (lo revisa una prueba).
  *  Arreglos: sube el último número (1.0.1). Algo nuevo: sube el del medio (1.1.0). */
 export const VERSIONS: { version: string; day: string; news: string[] }[] = [
+  { version: '1.2.1', day: '2026-12-29', news: [
+    'Los avisos dicen de dónde vino cada persona.',
+    'Si HRBOT ya llamó a alguien, su aviso se actualiza solo.',
+  ] },
   { version: '1.2.0', day: '2026-12-28', news: [
     'Desde un aviso, HRBOT llama o queda programado sin entrar a la app.',
     'Escuchá la entrevista en el mismo aviso, también a 1.5× y 2×.',

@@ -55,13 +55,15 @@ async function levantar() {
   // Lo que el servidor quiso mandar afuera.
   const salidas = [];
   let respuestaExpo = null;
+  let numero = 0;
   const collector = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (chunk) => (raw += chunk));
     req.on("end", () => {
       const salida = JSON.parse(raw);
       salidas.push(salida);
-      let out = { sid: `T${salidas.length}`, status: "queued" };
+      salida.sid = `T${(numero += 1)}`;
+      let out = { sid: salida.sid, status: "queued" };
       if (salida.url.includes("exp.host")) {
         const messages = JSON.parse(salida.body);
         out = { data: messages.map((message) => respuestaExpo?.(message) || { status: "ok", id: "t" }) };

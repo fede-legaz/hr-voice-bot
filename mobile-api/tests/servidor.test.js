@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { after, before, beforeEach, test } = require("node:test");
-const { applicationNotice, interviewNotice, messageNotice } = require("../notices");
+const { applicationNotice, callStatus, interviewNotice, messageNotice } = require("../notices");
 const { cameFrom, sourceName } = require("../sources");
 const { callSlots, clock, isLate, validCallTime, whenText } = require("../when");
 const { levantar } = require("./arnes");
@@ -638,6 +638,79 @@ test("el aviso empieza diciendo de qué link vino", async () => {
     const persona = await s.until(async () => (await s.pedir("GET", `/app/people/${aviso.data.person_id}`, { token })).json?.person, "la persona del aviso");
     assert.equal(persona.source_name, ficha);
   }
+});
+
+test("si ya llamaron a la persona, el mismo aviso se actualiza sin sonar", async () => {
+  await s.db.query("INSERT INTO portal_pages (id, slug, brand, role, content, fields) VALUES ('pg3', 'prueba3', 'yes_71', 'Front / Cashier', '{}', '{}')");
+  const admin = await s.entrar(jefa.email);
+  const dueño = await encargado(["yes_71"]);
+  const otro = await encargado(["campo"]);
+  await s.pedir("POST", "/app/push", { token: admin, body: { token: telefono("admin") } });
+  await s.pedir("POST", "/app/push", { token: dueño.token, body: { token: telefono("dueno") } });
+  await s.pedir("POST", "/app/push", { token: otro.token, body: { token: telefono("otro") } });
+  const envio = await s.pedir("POST", "/apply/prueba3/submit", {
+    body: { name: "Llamada Inventada", email: "l@prueba.test", phone: "+13055550190", role: "Front / Cashier", consent: true, source: "indeed" }
+  });
+  assert.equal(envio.status, 200, envio.raw);
+  await s.until(() => avisos().length === 2, "los dos avisos");
+  const [primero] = avisos();
+  assert.equal(primero.sound, "default");
+  assert.ok(primero.collapseId && primero.collapseId.length <= 64);
+  const id = primero.data.person_id;
+  await s.until(async () => (await s.pedir("GET", `/app/people/${id}`, { token: admin })).status === 200, "la persona");
+
+  // Quien se anota después no recibió el original: no le tiene que aparecer uno de la nada.
+  const nuevo = await encargado(["yes_71"]);
+  await s.pedir("POST", "/app/push", { token: nuevo.token, body: { token: telefono("nuevo") } });
+
+  const nuevos = async (cuantos, que) => {
+    const lista = await s.until(() => avisos().length >= cuantos && avisos(), que);
+    await enQuince();
+    assert.equal(avisos().length, cuantos, que);
+    s.salidas.length = 0;
+    return lista;
+  };
+  const renglon = (aviso) => aviso.body.split("\n")[0];
+  s.salidas.length = 0;
+
+  // Llama uno: se enteran los dos.
+  const llamada = await s.pedir("POST", `/app/people/${id}/call`, { token: dueño.token, body: { from_notice: "1", sure: "1" } });
+  assert.equal(llamada.status, 200, llamada.raw);
+  const { sid } = twilio("Calls")[0];
+  const llamo = await nuevos(2, "ya llamó");
+  assert.deepEqual(llamo.map((m) => m.to).sort(), [telefono("admin"), telefono("dueno")]);
+  for (const aviso of llamo) {
+    assert.match(renglon(aviso), /^HRBOT ya llamó \(\d\d\/\d\d, \d{1,2}:\d\d (am|pm)\)$/);
+    assert.match(aviso.body, /\nVino por Indeed\n/);
+    assert.deepEqual([aviso.collapseId, aviso.title, aviso.categoryId], [primero.collapseId, primero.title, primero.categoryId]);
+    assert.deepEqual([aviso.sound, aviso.interruptionLevel, aviso.data.update], [undefined, "passive", true]);
+  }
+
+  // No atendió: se vuelve a actualizar, una sola vez aunque Twilio avise dos.
+  const twilioDice = (estado) => s.pedir("POST", "/call-status", { body: { CallSid: sid, CallStatus: estado, To: "+13055550190" } });
+  await twilioDice("no-answer");
+  await twilioDice("no-answer");
+  const nadie = await nuevos(2, "no contestó");
+  assert.match(renglon(nadie[0]), /^HRBOT llamó y no contestó \(/);
+
+  // Uno lo tocó: iPhone ya lo sacó de su lista. La segunda llamada sale desde el panel web.
+  assert.equal((await s.pedir("POST", "/app/push/opened", { token: admin, body: { person_id: id } })).status, 200);
+  const web = (await s.pedir("POST", "/admin/login", { body: { email: jefa.email, password: "clave-de-prueba" } })).json.token;
+  const panel = await s.pedir("POST", "/call", { token: web, body: { to: "+13055550190", brand: "yes_71", role: "Front / Cashier", applicant: "Llamada Inventada", cv_id: id, cv_summary: "Inventado" } });
+  assert.equal(panel.status, 200, panel.raw);
+  const otraVez = await nuevos(1, "ya llamó otra vez");
+  assert.equal(otraVez[0].to, telefono("dueno"));
+  assert.match(renglon(otraVez[0]), /^HRBOT ya llamó \(/);
+});
+
+test("el aviso actualizado dice cómo terminó la llamada", () => {
+  const at = Date.parse("2026-12-29T18:05:00Z");
+  assert.equal(callStatus({ at }), "HRBOT ya llamó (12/29, 1:05 pm)");
+  assert.equal(callStatus({ at, ended: true, outcome: "NO_ANSWER", score: null }), "HRBOT llamó y no contestó (12/29, 1:05 pm)");
+  assert.equal(callStatus({ at, ended: true, outcome: "", score: 82 }), "HRBOT ya hizo la entrevista: 82 puntos");
+  assert.equal(callStatus({ at, ended: true, outcome: "HUNG_UP", score: null }), "HRBOT llamó, pero no se completó la entrevista (12/29, 1:05 pm)");
+  // Falló la transcripción, no la entrevista.
+  assert.equal(callStatus({ at, ended: true, outcome: "TRANSCRIPTION_FAILED", score: null }), "HRBOT ya llamó (12/29, 1:05 pm)");
 });
 
 test("los nombres de dónde vino se leen bien", () => {

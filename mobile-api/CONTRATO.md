@@ -64,6 +64,15 @@ llamada programada, solo con `call_id`: la última postulación que tiene datos 
 - Textos en `notices.js`. Se ven con el teléfono bloqueado: nunca llevan teléfono ni correo del candidato (va en `data`, para abrir la conversación).
 - `richContent.image` es la foto (dirección que vence sola) y `categoryId` los botones: `cv_llamar`, `cv`, `llamar` o `mensaje`. Los registra la app en `mobile/src/lib/push.ts`. Si la foto falla, el aviso sale igual sin ella.
 
+## El aviso que se actualiza
+
+Cuando HRBOT llama a alguien (desde la app, el panel o una llamada programada), el aviso de su postulación cambia en el mismo lugar y sin sonar: "HRBOT ya llamó (12/29, 1:05 pm)", "HRBOT llamó y no contestó", "HRBOT ya hizo la entrevista: 82 puntos". Lo hace `updates.js`.
+
+- Va con el mismo `collapseId`, sin sonido, `interruptionLevel: passive` y `data.update: true`.
+- Solo a los teléfonos que recibieron el original, hasta 3 días después. Se guarda en la tabla `app_notices`.
+- `POST /app/push/opened` `{person_id}`: se tocó el aviso, iPhone ya lo sacó de la lista y ese teléfono no se actualiza más.
+- iPhone no avisa cuando alguien descarta un aviso sin abrirlo: en ese caso la actualización aparece en la lista, sin sonar.
+
 ## El aviso abierto
 
 Al mantener apretado un aviso lo dibuja `mobile/targets/abierto/` (Swift). Habla con HRBOT con la misma sesión que la app, sin abrirla.

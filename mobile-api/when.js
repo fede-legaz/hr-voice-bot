@@ -26,6 +26,13 @@ function clock(time) {
   return `${hour % 12 || 12}:${String(minutes % 60).padStart(2, "0")} ${hour < 12 ? "am" : "pm"}`;
 }
 
+// "12/29, 1:05 pm"
+function shortWhen(value) {
+  const time = new Date(value).getTime();
+  const day = dayKey(time);
+  return `${day.slice(5, 7)}/${day.slice(8, 10)}, ${clock(time)}`;
+}
+
 const addDays = (day, count) => new Date(Date.parse(`${day}T12:00:00Z`) + count * DAY).toISOString().slice(0, 10);
 
 // Día y minutos del reloj de Miami → el instante. Se corrige con la hora que da el sistema ese día.
@@ -74,4 +81,4 @@ function validCallTime(value, now = Date.now()) {
 
 const isLate = (now = Date.now()) => minutesOf(now) < 8 * 60 || minutesOf(now) >= 21 * 60;
 
-module.exports = { callSlots, clock, isLate, validCallTime, whenText };
+module.exports = { callSlots, clock, isLate, shortWhen, validCallTime, whenText };

@@ -7,6 +7,7 @@
 const express = require("express");
 const { createGate } = require("./gate");
 const { createNotifier } = require("./push");
+const { createUpdates } = require("./updates");
 const people = require("./people");
 const { sourceName } = require("./sources");
 const { callSlots, clock, isLate, validCallTime, whenText } = require("./when");
@@ -74,7 +75,16 @@ function createMobileApi(deps) {
 
   const reader = people.createPeopleReader({ query, collectActiveCalls, attachActiveCall });
   const checkRoute = createGate({ query, brandKey });
-  const notify = createNotifier({ sessions, isBrandAllowed, lookup: noticeExtras, fileUrl, fetchImpl, logger });
+  const { notify, resend } = createNotifier({
+    sessions,
+    isBrandAllowed,
+    lookup: noticeExtras,
+    fileUrl,
+    remember: (...args) => updates.remember(...args),
+    fetchImpl,
+    logger
+  });
+  const updates = createUpdates({ query, brandKey, resend, logger });
 
   // Lo que el aviso muestra de una persona ya guardada. Vale cualquiera de sus postulaciones, como en su ficha.
   async function noticeExtras(id) {
@@ -219,6 +229,12 @@ function createMobileApi(deps) {
     if (token && !isExpoToken(token)) return res.status(400).json({ error: "invalid_push_token" });
     await sessions.setPushToken(req.appSession.id, token || "");
     return res.json({ ok: true, registered: !!token });
+  });
+
+  // Se tocó el aviso de una postulación: en este teléfono ya no está, así que no hay que actualizarlo.
+  route("post", "/app/push/opened", null, async (req, res) => {
+    await updates.opened(text(req.body?.person_id), req.appSession.pushToken);
+    return res.json({ ok: true });
   });
 
   route("put", "/app/push/prefs", null, async (req, res) => {
@@ -574,7 +590,12 @@ function createMobileApi(deps) {
     });
   });
 
-  return { init: sessions.init, gate, router, notify };
+  async function init() {
+    await sessions.init();
+    if (dbPool) await updates.init();
+  }
+
+  return { init, gate, router, notify, called: updates.called, ended: updates.ended };
 }
 
 module.exports = { createMobileApi };

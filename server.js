@@ -4627,6 +4627,22 @@ function notifyApp(notice) {
   if (mobileApi) mobileApi.notify(notice).catch(() => {});
 }
 
+// HRBOT llamó, o terminó de llamar: se ponen al día los avisos de esa postulación que ya están en los iPhone.
+function noticeCallStarted(call) {
+  mobileApi?.called({ id: call.callSid, person_id: call.cvId || call.cv_id || "", phone: normalizePhone(call.to || ""), brand: call.brand });
+}
+function noticeCallEnded(entry) {
+  mobileApi?.ended({
+    id: entry.callId,
+    person_id: entry.cv_id,
+    phone: normalizePhone(entry.phone || ""),
+    brand: entry.brandKey,
+    at: Date.parse(entry.created_at),
+    outcome: entry.outcome || "",
+    score: entry.score
+  });
+}
+
 function buildAdminUiUrl(params = {}) {
   const search = new URLSearchParams();
   Object.entries(params || {}).forEach(([key, value]) => {
@@ -30174,6 +30190,7 @@ app.post("/call", requirePermission("cvs_call"), async (req, res) => {
       call.expiresAt = Date.now() + CALL_TTL_MS;
       call.callStatus = data.status || "queued";
       callsByCallSid.set(data.sid, call);
+      noticeCallStarted(call);
     }
     return res.json({ callId: data.sid, status: data.status });
   } catch (err) {
@@ -31132,6 +31149,7 @@ function recordCallHistory(call) {
   const entry = buildCallHistoryEntry(call);
   if (!entry) return;
   call.callStatus = "completed";
+  noticeCallEnded(entry);
   const key = entry.callId || `${entry.phone || "na"}:${entry.created_at}`;
   const existing = callHistoryByKey.get(key);
   if (existing) {
@@ -33633,6 +33651,7 @@ async function placeOutboundCall(payload) {
     call.expiresAt = Date.now() + CALL_TTL_MS;
     call.callStatus = respData.status || "queued";
     callsByCallSid.set(respData.sid, call);
+    noticeCallStarted(call);
   }
   return respData;
 }

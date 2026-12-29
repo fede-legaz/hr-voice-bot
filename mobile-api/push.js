@@ -13,7 +13,8 @@ function buttonsFor(kind, { phone, hasCv }) {
 }
 
 // lookup(person_id): { photo, hasCv } de una persona ya guardada. fileUrl: dirección que el teléfono puede bajar.
-function createNotifier({ sessions, isBrandAllowed, lookup, fileUrl, fetchImpl, logger = console }) {
+// remember(aviso, teléfonos): el número con el que después se lo puede reemplazar, o "" (updates.js).
+function createNotifier({ sessions, isBrandAllowed, lookup, fileUrl, remember, fetchImpl, logger = console }) {
   const send = fetchImpl || ((...args) => fetch(...args));
 
   function wants(target, kind, brand) {
@@ -65,10 +66,16 @@ function createNotifier({ sessions, isBrandAllowed, lookup, fileUrl, fetchImpl, 
   }
 
   // Nunca tira error: un aviso que falla no puede frenar una postulación ni un SMS.
-  return async function notify({ kind, title, subtitle = "", body, brand = "", data = {}, photo, hasCv }) {
+  // `again`: { collapseId, tokens } de uno que ya salió. Lo reemplaza sin sonar, y solo donde había llegado.
+  async function deliver({ kind, title, subtitle = "", body, brand = "", data = {}, photo, hasCv, status = "" }, again = null) {
     try {
-      const targets = (await sessions.listPushTargets()).filter((target) => wants(target, kind, brand));
+      const targets = (await sessions.listPushTargets()).filter(
+        (target) => wants(target, kind, brand) && (!again || again.tokens.includes(target.pushToken))
+      );
       if (!targets.length) return 0;
+      const collapseId = again
+        ? again.collapseId
+        : await remember({ kind, title, subtitle, body, brand, data, photo, hasCv }, targets.map((target) => target.pushToken));
       const more = await extras({ kind, data, photo, hasCv });
       let sent = 0;
       for (let i = 0; i < targets.length; i += BATCH) {
@@ -76,9 +83,10 @@ function createNotifier({ sessions, isBrandAllowed, lookup, fileUrl, fetchImpl, 
           to: target.pushToken,
           title,
           ...(subtitle ? { subtitle } : {}),
-          body,
-          sound: "default",
-          data: { ...data, kind },
+          body: status ? `${status}\n${body}` : body,
+          ...(again ? { interruptionLevel: "passive" } : { sound: "default" }),
+          ...(collapseId ? { collapseId } : {}),
+          data: { ...data, kind, ...(again ? { update: true } : {}) },
           ...more
         }));
         try {
@@ -92,7 +100,9 @@ function createNotifier({ sessions, isBrandAllowed, lookup, fileUrl, fetchImpl, 
       logger.warn("[app/push] no salió", err?.message || err);
       return 0;
     }
-  };
+  }
+
+  return { notify: (notice) => deliver(notice), resend: deliver };
 }
 
 module.exports = { createNotifier };
