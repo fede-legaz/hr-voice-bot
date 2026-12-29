@@ -42,7 +42,7 @@ function hashPassword(password) {
   return `${salt.toString("hex")}:${crypto.scryptSync(password, salt, 64).toString("hex")}`;
 }
 
-async function levantar() {
+async function levantar({ entorno = {} } = {}) {
   const db = await PGlite.create();
   const dbPort = await freePort();
   let socket = null;
@@ -76,7 +76,7 @@ async function levantar() {
   await new Promise((resolve) => collector.listen(collectorPort, "127.0.0.1", resolve));
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hrbot-prueba-"));
-  for (const item of ["server.js", "portal", "config", "assets"]) {
+  for (const item of ["server.js", "lib", "portal", "config", "assets"]) {
     fs.cpSync(path.join(REPO, item), path.join(dir, item), { recursive: true });
   }
   fs.mkdirSync(path.join(dir, "mobile-api"));
@@ -111,6 +111,7 @@ async function levantar() {
         TWILIO_AUTH_TOKEN: "de-mentira",
         TWILIO_VOICE_FROM: "+13055550100",
         TWILIO_SMS_FROM: "+13055550100",
+        ...entorno,
         TEST_COLLECTOR: `http://127.0.0.1:${collectorPort}`
       }
     });
