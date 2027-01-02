@@ -43,7 +43,10 @@ persona. Las sesiones del panel no pasan por acá.
 ## Datos
 
 - `GET /app/today` — lo pendiente: `nuevos`, `entrevistas`, `pruebas_hoy`, `pruebas_por_decidir`, `llamadas`, `mensajes`, `ingresos` (null sin permiso), `stores`, `week`.
-- `GET /app/people?filter=&brand=&q=&offset=` — de a 30. `filter`: nuevo, no_contesto, entrevistado, aprobado, indeciso, contratado, descartado, prueba, todos.
+- `GET /app/people?filter=&brand=&position=&q=&offset=` — de a 30, y los filtros se combinan. `filter`: nuevo, no_contesto, entrevistado, aprobado, indeciso, contratado, descartado, prueba, todos.
+  - `position` es una `key` de las que vienen en `positions: [{key, name, count}]`. Junta las distintas formas de escribir un puesto (`positions.js`) y encuentra también a quien lo marcó como segunda opción en la página de empleos: en `role` queda guardado solo el primero.
+  - `counts` (por estado), `positions` y `stores` (por local) dicen cuántas personas habría al elegir cada cosa, con los otros filtros puestos. Solo de los locales de quien pregunta.
+  - Cada persona trae `positions`: los nombres de sus puestos, el principal primero. `role_name` sigue como antes, para las versiones anteriores de la app.
 - `GET /app/people/:id` — la ficha, con entrevistas. Sirve cualquiera de las postulaciones de la persona.
 - `POST /app/people/:id/call` — entrevista telefónica ahora. 409 `call_in_progress` si ya hay una.
 - `POST /app/people/:id/onboarding` `{type: "w2" | "1099"}`
