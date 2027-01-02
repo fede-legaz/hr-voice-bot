@@ -485,6 +485,44 @@ test("agendar la prueba le manda un solo SMS y después pide decidir", async () 
   assert.deepEqual([person.stage, person.trial_state], ["contratado", "cerrada"]);
 });
 
+test("quien eligió los dos Yes escucha las dos direcciones, nunca la de otro local", async () => {
+  const token = (await s.pedir("POST", "/admin/login", { body: { email: jefa.email, password: "clave-de-prueba" } })).json.token;
+  const guion = async (brand) => (await s.pedir("POST", "/admin/preview", { token, body: { brand, role: "Front / Cashier" } })).json.prompt;
+  const dos = await guion("Yes! Cafe");
+  assert.match(dos, /Dirección: 601 71st St, Miami Beach, FL 33141, US \(.+\) \/ 731 NE 79th St, Miami, FL 33138, US \(.+\)/);
+  assert.match(dos, /DOS LOCALES: .*601 71st St.*731 NE 79th St.*cuál le queda mejor/);
+  assert.ok(!dos.includes("6954 Collins"), "no nombra la de Campo");
+  for (const [brand, suya] of [["yes_71", "601 71st St"], ["yes_pizza", "731 NE 79th St"], ["campo", "6954 Collins"]]) {
+    const uno = await guion(brand);
+    assert.ok(uno.includes(suya) && !uno.includes("DOS LOCALES"), brand);
+    assert.equal(["601 71st St", "731 NE 79th St", "6954 Collins"].filter((calle) => uno.includes(calle)).length, 1, brand);
+  }
+
+  // Y la llamada de verdad también lleva las dos.
+  await s.pedir("POST", "/call", { token, body: { to: "+13055550172", brand: "Yes! Cafe", role: "Front / Cashier", applicant: "Ana", cv_text: "x" } });
+  const llamada = new URL(new URLSearchParams(twilio("Calls").at(-1).body).get("Url")).searchParams.get("token");
+  const { raw } = await s.pedir("POST", `/consent?token=${llamada}&attempt=1&lang=es`, { body: { SpeechResult: "sí" } });
+  const direccion = raw.match(/<Parameter name="address" value="([^"]*)"/)[1];
+  assert.match(direccion, /601 71st St.*731 NE 79th St/);
+  assert.ok(!direccion.includes("Collins"));
+});
+
+test("el SMS de la prueba no manda al local equivocado a quien eligió los dos Yes", async () => {
+  const token = await s.entrar(jefa.email);
+  const enlace = async (row) => {
+    s.salidas.length = 0;
+    await s.cv(row);
+    await s.pedir("POST", `/admin/cv/${row.id}/trial`, { token, body: { trial_at: dentro(2 * DIA), ids: [row.id] } });
+    const sms = twilio("Messages").map((out) => new URLSearchParams(out.body)).find((m) => m.get("To") === row.phone);
+    return new URL(sms.get("Body").match(/https:\/\/calendar\S+/)[0]).searchParams;
+  };
+  const dos = await enlace({ id: "pd", brand: "Yes! Cafe", brand_key: "yes", phone: "+13055550173" });
+  assert.equal(dos.get("location"), null);
+  assert.ok(!dos.toString().includes("Collins"));
+  const uno = await enlace({ id: "pu", phone: "+13055550174" });
+  assert.match(uno.get("location"), /601 71st St/);
+});
+
 // ---- Hoy y mensajes ----
 
 test("Hoy junta lo pendiente y deja afuera lo viejo y lo resuelto", async () => {

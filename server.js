@@ -12,7 +12,7 @@ const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 const { resolvePhone, phoneSay, phoneSpoken } = require("./lib/phones");
 const { readConsent } = require("./lib/consent");
 const { cleanKey, closeOldFiles, isPublicKey } = require("./lib/private-files");
-const { withShared } = require("./lib/shared-stores");
+const { storesOf, withShared } = require("./lib/shared-stores");
 const webpush = require("web-push");
 const { createPortalRouter } = require("./portal");
 const { createMobileApi } = require("./mobile-api");
@@ -1033,6 +1033,9 @@ function resolveAddress(brand, providedAddress) {
   const brandEntry = roleConfig?.[bKey];
   const brandMeta = brandEntry && brandEntry._meta;
   if (brandMeta?.address) return brandMeta.address;
+  // Se postuló a los dos locales: van las dos direcciones, cada una con su nombre.
+  const stores = storesOf(bKey);
+  if (stores.length) return stores.map((store) => `${resolveAddress(store)} (${resolveBrandDisplay(store)})`).join(" / ");
   if (providedAddress) return providedAddress;
   const key = normalizeKey(brand || "");
   return ADDRESS_BY_BRAND[key] || ADDRESS_BY_BRAND[normalizeKey(DEFAULT_BRAND)];
@@ -2758,7 +2761,8 @@ async function notifyTrialScheduledSms(target = {}) {
   const candidatePhone = normalizePhone(target.phone || "");
   const callSid = String(target.call_sid || target.callSid || "").trim();
   const cvId = String(target.cv_id || target.cvId || "").trim();
-  const address = resolveAddress(brand, target.address || null);
+  // Si se postuló a los dos locales no se sabe a cuál va: mejor sin dirección que con la equivocada.
+  const address = storesOf(brandKey(brand)).length ? "" : resolveAddress(brand, target.address || null);
   const whenLabel = formatTrialSmsDateTime(trialAt);
   const calendarLink = buildTrialCalendarLink({
     trialAt,
@@ -3154,12 +3158,16 @@ function buildFixedRules(brand, lang) {
   const closing = lang === "en"
     ? `If you'd like to talk to a person, call ${phoneSpoken(phone)}.`
     : `Si querés hablar con una persona, llamá al ${phoneSpoken(phone)}.`;
+  const twoStores = storesOf(brandKey(brand)).length
+    ? `- DOS LOCALES: el candidato se postuló a los dos: ${resolveAddress(brand)}. Cuando preguntes si le queda cómodo llegar, nombrá los dos con su dirección y preguntá cuál le queda mejor. Una sola vez en toda la llamada. No des por hecho ninguno ni nombres otra dirección.`
+    : "";
   return [
     "REGLAS FIJAS (tienen prioridad sobre todo lo anterior):",
     "- Sos Mariana, la asistente virtual de Yes! Restaurants. Nunca digas ni des a entender que sos una persona. Si te preguntan si sos un robot o una IA, decí que sí, que sos una asistente virtual, y seguí con la entrevista.",
     `- Tiempo disponible: preguntá una sola vez ${lang === "en" ? '"How long are you looking to work with us?"' : '"¿Por cuánto tiempo estás buscando trabajar con nosotros?"'}. No preguntes si vive en Miami o en Estados Unidos de forma permanente o temporal, ni por papeles, visa, ciudadanía o situación migratoria.`,
-    `- CIERRE OBLIGATORIO: en tu última intervención, después de agradecer, decí siempre esta frase, también si el candidato quiere cortar antes: "${closing}" Decila de corrido y a ritmo rápido, más rápido que el resto, con los números claros. Una sola vez; repetila despacio solo si te lo piden. Si seguís en inglés, decila en inglés; si seguís en español, en español.`
-  ].join("\n");
+    `- CIERRE OBLIGATORIO: en tu última intervención, después de agradecer, decí siempre esta frase, también si el candidato quiere cortar antes: "${closing}" Decila de corrido y a ritmo rápido, más rápido que el resto, con los números claros. Una sola vez; repetila despacio solo si te lo piden. Si seguís en inglés, decila en inglés; si seguís en español, en español.`,
+    twoStores
+  ].filter(Boolean).join("\n");
 }
 
 function buildInstructions(ctx) {
