@@ -9,6 +9,7 @@ const { createGate } = require("./gate");
 const { createNotifier } = require("./push");
 const { createUpdates } = require("./updates");
 const people = require("./people");
+const { sharedName } = require("../lib/shared-stores");
 const { sourceName } = require("./sources");
 const { callSlots, clock, isLate, validCallTime, whenText } = require("./when");
 const {
@@ -159,7 +160,7 @@ function createMobileApi(deps) {
     return listBrands().map((brand) => ({ ...brand, name: legible(brand.name || brand.key) }));
   }
   function brandName(key, fallback = "") {
-    return brandList().find((brand) => brand.key === key)?.name || legible(fallback) || "Sin local";
+    return sharedName(key) || brandList().find((brand) => brand.key === key)?.name || legible(fallback) || "Sin local";
   }
 
   // ---- Entrar, salir, quién soy ----

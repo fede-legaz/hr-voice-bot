@@ -7,6 +7,7 @@
 // que las de la app viven en la base. El token nunca se guarda: solo su huella.
 
 const crypto = require("crypto");
+const { withShared } = require("../lib/shared-stores");
 
 const TOKEN_PREFIX = "hra_";
 const SESSION_DAYS = 60;
@@ -87,7 +88,7 @@ function createSessionStore({ dbPool, normalizeUserRole, normalizeAllowedBrands 
     const role = normalizeUserRole(row.role);
     return {
       role,
-      allowedBrands: role === "admin" ? null : normalizeAllowedBrands(row.allowed_brands || []),
+      allowedBrands: role === "admin" ? null : withShared(normalizeAllowedBrands(row.allowed_brands || [])),
       email: row.email || "",
       authType: "app"
     };

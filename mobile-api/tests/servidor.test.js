@@ -611,6 +611,42 @@ test("una postulación nueva avisa y abre a esa persona", async () => {
   assert.equal(persona.name, "Postulante Inventada");
 });
 
+test("quien se postuló a los dos Yes le llega y lo ve quien tiene los dos locales", async () => {
+  await s.db.query(`INSERT INTO portal_pages (id, slug, brand, role, content, fields) VALUES ('pg2', 'los-dos', 'Yes! Cafe', 'Front / Cashier', '{}',
+    '{"locations":{"options":[{"key":"yes_71","label":"Yes 71"},{"key":"yes_pizza","label":"Yes Pizza"}]}}')`);
+  const casos = { dos: ["yes_71", "yes_pizza", "campo"], uno: ["yes_71"], otro: ["campo"], todos: [] };
+  const quien = {};
+  for (const [nombre, locales] of Object.entries(casos)) {
+    quien[nombre] = (await encargado(locales)).token;
+    await s.pedir("POST", "/app/push", { token: quien[nombre], body: { token: telefono(nombre) } });
+  }
+  const envio = await s.pedir("POST", "/apply/los-dos/submit", {
+    body: { name: "Para Los Dos", email: "d@prueba.test", phone: "+13055550171", role: "Front / Cashier", consent: true, locations: ["yes_71", "yes_pizza"] }
+  });
+  assert.equal(envio.status, 200, envio.raw);
+  await s.until(() => avisos().length >= 2, "avisos a quien ve los dos locales");
+  await enQuince();
+  assert.deepEqual(avisos().map((m) => m.to).sort(), [telefono("dos"), telefono("todos")].sort());
+
+  const id = avisos()[0].data.person_id;
+  const ven = async (token, brand = "") => (await s.pedir("GET", `/app/people?brand=${brand}`, { token })).json.people?.map((p) => p.brand_name);
+  for (const brand of ["", "yes_71", "yes_pizza"]) assert.deepEqual(await ven(quien.dos, brand), ["Yes! Cafe (los dos)"], brand);
+  assert.deepEqual(await ven(quien.dos, "campo"), []);
+  assert.deepEqual(await ven(quien.todos, "yes_71"), ["Yes! Cafe (los dos)"]);
+  assert.equal((await s.pedir("GET", `/app/people/${id}`, { token: quien.dos })).status, 200);
+  assert.equal((await s.pedir("GET", "/app/today", { token: quien.dos })).json.stores[0].brand_name, "Yes! Cafe (los dos)");
+  const decide = await s.pedir("POST", "/admin/cv/status", { token: quien.dos, body: { id, decision: "maybe" } });
+  assert.equal(decide.status, 200, decide.raw);
+
+  // Con un solo local, o con otro, sigue sin verlo.
+  for (const nombre of ["uno", "otro"]) {
+    assert.deepEqual(await ven(quien[nombre]), [], nombre);
+    assert.equal((await s.pedir("GET", `/app/people/${id}`, { token: quien[nombre] })).status, 404, nombre);
+  }
+  const { rows } = await s.db.query("SELECT allowed_brands FROM users WHERE allowed_brands @> '{yes_pizza}'");
+  assert.ok(rows.length && rows.every((row) => !row.allowed_brands.includes("yes")), "lo guardado en el usuario no cambia");
+});
+
 test("el aviso empieza diciendo de qué link vino", async () => {
   const [lugar] = require("../../config/careers.json").locations;
   await s.db.query("INSERT INTO portal_pages (id, slug, brand, role, content, fields) VALUES ('pg2', $1, $2, 'Camarera', '{}', $3)", [

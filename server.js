@@ -12,6 +12,7 @@ const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 const { resolvePhone, phoneSay, phoneSpoken } = require("./lib/phones");
 const { readConsent } = require("./lib/consent");
 const { cleanKey, closeOldFiles, isPublicKey } = require("./lib/private-files");
+const { withShared } = require("./lib/shared-stores");
 const webpush = require("web-push");
 const { createPortalRouter } = require("./portal");
 const { createMobileApi } = require("./mobile-api");
@@ -4135,7 +4136,7 @@ function resolveAuthContext(authHeader) {
   const session = getUserSession(authHeader);
   if (!session) return null;
   const role = normalizeUserRole(session.role);
-  const allowedBrands = role === "admin" ? null : normalizeAllowedBrands(session.allowedBrands);
+  const allowedBrands = role === "admin" ? null : withShared(normalizeAllowedBrands(session.allowedBrands));
   return { role, allowedBrands, email: session.email || "", authType: "session" };
 }
 

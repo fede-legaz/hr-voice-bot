@@ -6,6 +6,8 @@
 // es una sola persona, aunque se haya postulado tres veces. Las acciones se aplican
 // a todas sus postulaciones (ids).
 
+const { keysOf } = require("../lib/shared-stores");
+
 const TIMEZONE = "America/New_York";
 const DAY_MS = 86400000;
 const WINDOW_ROWS = 3000;
@@ -256,7 +258,7 @@ function createPeopleReader({ query, collectActiveCalls, attachActiveCall }) {
       return `$${values.length}`;
     };
     if (allowed.length) where.push(`brand_key = ANY(${bind(allowed)})`);
-    if (brandKey) where.push(`brand_key = ${bind(brandKey)}`);
+    if (brandKey) where.push(`brand_key = ANY(${bind(keysOf(brandKey))})`);
     if (ids) where.push(`id = ANY(${bind(ids)})`);
     const text = String(search || "").trim().toLowerCase();
     if (text) {
