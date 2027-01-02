@@ -75,6 +75,11 @@ export function ago(iso: string | null | undefined, now = Date.now()): string {
   if (days === 1) return 'ayer';
   return days < 30 ? `hace ${days} días` : date(iso);
 }
+/** En qué tanda va una postulación al recorrer la lista. */
+export function batch(iso: string, now = Date.now()): string {
+  const gap = between(dayOf(iso), today(now));
+  return gap <= 0 ? 'Hoy' : gap === 1 ? 'Ayer' : gap < 7 ? 'Últimos 7 días' : 'Antes';
+}
 /** Para las listas de mensajes: la hora si es de hoy, si no el día. */
 export function stamp(iso: string, now = Date.now()): string {
   const gap = between(dayOf(iso), today(now));

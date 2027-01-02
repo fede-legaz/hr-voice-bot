@@ -2,7 +2,7 @@ import { router } from 'expo-router';
 import { View } from 'react-native';
 import { ago, clock, dayName, dayOf, isAhead, when } from '@/lib/format';
 import type { Person } from '@/lib/types';
-import { statusOf } from '@/lib/words';
+import { placeOf, positionsOf, statusOf } from '@/lib/words';
 import { Score } from './charts';
 import { Face } from './Face';
 import { Card, Icon, Pill, Txt } from './kit';
@@ -18,20 +18,20 @@ function detail(p: Person, short = false): string {
   if (isAhead(p.scheduled_call_at)) return `HRBOT llama ${when(p.scheduled_call_at)}`;
   if (!short && p.interview_at && p.stage === 'entrevistado') return `Entrevista ${ago(p.interview_at)}`;
   if (p.stage === 'no_contesto') return `${short ? '' : 'Se llamó '}${ago(p.last_call_at)}`;
-  if (short && p.interview_at) return `entrevista ${ago(p.interview_at)}`;
   return `${short ? '' : 'Se postuló '}${ago(p.applied_at)}`;
 }
 
-export function PersonRow({ person: p, line, time, showStatus = true }: { person: Person; line?: boolean; /** Mostrar esta hora, bien grande, en vez del estado y el puntaje. */ time?: string; showStatus?: boolean }) {
+export function PersonRow({ person: p, line, time, showStatus = true, place = true, position = true }: { person: Person; line?: boolean; /** Mostrar esta hora, bien grande, en vez del estado y el puntaje. */ time?: string; showStatus?: boolean; /** Con un filtro puesto, el local o el puesto sería igual en todos los renglones. */ place?: boolean; position?: boolean }) {
   const status = statusOf(p);
   const name = p.name || 'Sin nombre';
+  const about = [(position || p.positions.length > 1) && positionsOf(p), place && placeOf(p.brand_name)].filter(Boolean).join(' · ');
   return (
-    <Card onPress={() => router.push({ pathname: '/persona/[id]', params: { id: p.id } })} label={`${name}, ${p.role_name}, ${p.brand_name}. ${status.text}. ${detail(p)}${p.score != null ? `. ${p.score} puntos` : ''}`}
+    <Card onPress={() => router.push({ pathname: '/persona/[id]', params: { id: p.id } })} label={`${name}, ${positionsOf(p)}, ${p.brand_name}. ${status.text}. ${detail(p)}${p.score != null ? `. ${p.score} puntos` : ''}`}
       style={{ borderRadius: 0, flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 14, paddingHorizontal: space.lg, borderBottomWidth: line ? 1 : 0, borderBottomColor: paper.line }}>
       <Face name={name} photo={p.photo_url} brand={p.brand_key} />
       <View style={{ flex: 1, gap: 2 }}>
         <Txt kind="strong" numberOfLines={1}>{name}</Txt>
-        <Txt kind="small" color="muted" numberOfLines={1}>{[p.role_name, p.brand_name].filter(Boolean).join(' · ')}</Txt>
+        {about ? <Txt kind="small" color="muted" numberOfLines={2}>{about}</Txt> : null}
         {time ? null : (
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 8, rowGap: 4, marginTop: 2 }}>
             {showStatus ? <Pill {...status} /> : null}

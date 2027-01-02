@@ -17,8 +17,8 @@ export default function WebTabs() {
   });
   return (
     <Tabs screenOptions={{ headerShown: false, tabBarActiveTintColor: brand.glow, tabBarInactiveTintColor: night.muted, tabBarStyle: { backgroundColor: brand.deep, borderTopColor: night.line, height: 64, paddingTop: 6, paddingBottom: 8 } }}>
-      <Tabs.Screen name="index" options={tab('Hoy', 'sunny')} />
-      <Tabs.Screen name="postulantes" options={tab('Postulantes', 'people')} />
+      <Tabs.Screen name="index" options={tab('Postulantes', 'people')} />
+      <Tabs.Screen name="hoy" options={tab('Hoy', 'sunny')} />
       <Tabs.Screen name="mensajes" options={tab('Mensajes', 'chatbubble', true, mensajes)} />
       <Tabs.Screen name="ingresos" options={tab('Ingresos', 'checkbox', !!me?.permissions.onboarding_manage)} />
       <Tabs.Screen name="mas" options={tab('Más', 'person-circle')} />

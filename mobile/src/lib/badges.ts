@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-/** Los numeritos de la barra de abajo. Los pone Hoy, que es quien los sabe. */
+/** Los numeritos de la barra de abajo. Los pone la pantalla que los sabe. */
 let now = { mensajes: 0 };
 const listeners = new Set<() => void>();
 export function setBadges(next: typeof now) {
