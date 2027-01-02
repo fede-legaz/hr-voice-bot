@@ -23,6 +23,8 @@ export type Person = {
   brand_name: string;
   role: string;
   role_name: string;
+  /** Los puestos que eligió, con nombres que no se repiten. El principal va primero. */
+  positions: string[];
   photo_url: string;
   source_name: string;
   applied_at: string;
@@ -77,6 +79,9 @@ export type FullPerson = Person & {
 };
 export type People = {
   counts: Record<Filter, number>;
+  positions: { key: string; name: string; count: number }[];
+  /** Cuántas personas hay en cada local, por su clave. */
+  stores: Record<string, number>;
   total: number;
   next_offset: number | null;
   people: Person[];

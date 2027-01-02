@@ -11,17 +11,20 @@ export const STAGES: Record<Person['stage'], { text: string; tone: Tone }> = {
   descartado: { text: 'Descartado', tone: 'bad' },
 };
 /** En el orden en que avanza una persona. */
-export const FILTERS: { key: Filter; text: string }[] = [
-  { key: 'todos', text: 'Todos' },
-  { key: 'nuevo', text: 'Nuevos' },
-  { key: 'entrevistado', text: 'Para decidir' },
-  { key: 'aprobado', text: 'Aprobados' },
-  { key: 'prueba', text: 'A prueba' },
-  { key: 'no_contesto', text: 'No contestaron' },
-  { key: 'indeciso', text: 'En duda' },
-  { key: 'contratado', text: 'Contratados' },
-  { key: 'descartado', text: 'Descartados' },
+export const FILTERS: { key: Exclude<Filter, 'todos'>; text: string; hint: string }[] = [
+  { key: 'nuevo', text: 'Nuevos', hint: 'Todavía no los llamó nadie' },
+  { key: 'no_contesto', text: 'No contestaron', hint: 'HRBOT llamó y no hubo entrevista' },
+  { key: 'entrevistado', text: 'Para decidir', hint: 'Ya hicieron la entrevista' },
+  { key: 'indeciso', text: 'En duda', hint: 'Los dejaste para pensarlo' },
+  { key: 'aprobado', text: 'Aprobados', hint: 'Falta la prueba o contratarlos' },
+  { key: 'prueba', text: 'A prueba', hint: 'Tienen día de prueba' },
+  { key: 'contratado', text: 'Contratados', hint: 'Ya son parte del equipo' },
+  { key: 'descartado', text: 'Descartados', hint: 'No siguen' },
 ];
+/** "Cocinero, Lavaplatos". Sin puesto cargado, nada. */
+export const positionsOf = (p: Person) => (p.positions?.length ? p.positions.join(', ') : p.role && p.role_name);
+/** El local sin la dirección del final, que no entra en un renglón: "Yes! Cafe (los dos)" queda entero. */
+export const placeOf = (name: string) => name.replace(/\s*\([^)]*\d[^)]*\)$/, '');
 export const RECOMMEND: Record<string, { text: string; tone: Tone }> = {
   advance: { text: 'Avanzar', tone: 'good' },
   review: { text: 'Mirar bien', tone: 'warn' },
@@ -69,6 +72,13 @@ const ENGLISH: Record<string, string> = { none: 'No habla', basic: 'Básico', co
 const STAY: Record<string, string> = { permanent: 'A largo plazo', temporary: 'Por un tiempo' };
 const MOBILITY: Record<string, string> = { yes: 'Llega sin problema', no: 'Se le complica' };
 const shown = (map: Record<string, string>, raw: string) => map[raw.toLowerCase()] || (/^(unknown|sin_dato|n\/a)$/i.test(raw) ? '' : raw);
+/** Lo que llenó en la página de empleos, sin lo que la ficha ya muestra arriba. Un CV cargado a mano queda como está. */
+export function application(text: string): string {
+  if (!/^Name: /.test(text)) return text.trim();
+  return text.split('\n').filter((line) => !/^(Name|Phone|Roles?): |^Answers:$|^Referred by: nobody$|^Locations: [^,]*$/.test(line))
+    .map((line) => line.replace(/^- (.*?\?): /, '$1 ').replace(/^- /, '').replace(/^Email: /, 'Correo: ').replace(/^Locations: /, 'Locales: ').replace(/^Referred by: /, 'Referido por '))
+    .join('\n').trim();
+}
 /** Lo que contó en la entrevista, solo lo que se sabe. */
 export function facts(i: Interview): { label: string; value: string }[] {
   const stay = shown(STAY, i.stay_plan);

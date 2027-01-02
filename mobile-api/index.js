@@ -194,6 +194,12 @@ function createMobileApi(deps) {
     }
   });
 
+  // Los locales que ve una persona, para filtrar. La marca que comparten varios no es un local.
+  const storesOf = (allowed) =>
+    listBrands()
+      .map((brand) => brand.key)
+      .filter((key) => !sharedName(key) && (!allowed.length || allowed.includes(key)));
+
   async function describe(session) {
     const { auth } = session;
     const allowed = auth.allowedBrands || [];
@@ -255,7 +261,8 @@ function createMobileApi(deps) {
       brand_name: brandName(person.brand_key, brand),
       role_name: displayRole(person.role, brand) || person.role,
       photo_url: await fileUrl(photo),
-      source_name: sourceName(source)
+      source_name: sourceName(source),
+      positions: person.positions.map((position) => position.name)
     };
   }
 
@@ -266,14 +273,28 @@ function createMobileApi(deps) {
     const filter = people.FILTERS.includes(req.query?.filter) ? req.query.filter : "todos";
     const brand = text(req.query?.brand, 60);
     if (brand && allowed.length && !allowed.includes(brand)) return res.status(403).json({ error: "brand_not_allowed" });
+    const position = text(req.query?.position, 80);
     const offset = Math.max(0, Math.floor(Number(req.query?.offset)) || 0);
-    const list = await reader.load({ allowedBrands: allowed, brandKey: brand, search: text(req.query?.q, 80) });
-    const found = list.filter((person) => people.matchesFilter(person, filter));
+    const search = text(req.query?.q, 80);
+    // Para saber cuántos hay en los otros locales hace falta mirarlos todos: siempre, solo los de esta persona.
+    const [list, everywhere] = await Promise.all([
+      reader.load({ allowedBrands: allowed, brandKey: brand, search }),
+      brand ? reader.load({ allowedBrands: allowed, search }) : null
+    ]);
+    const inPosition = list.filter((person) => people.hasPosition(person, position));
+    const inStage = (person) => people.matchesFilter(person, filter);
+    const found = inPosition.filter(inStage);
     if (filter === "prueba") found.sort((a, b) => new Date(a.trial_at) - new Date(b.trial_at));
     const page = found.slice(offset, offset + PAGE);
     return res.json({
       ok: true,
-      counts: people.countStages(list),
+      // Cada cuenta respeta los otros filtros pero no el suyo: dice cuántos habría si se eligiera eso.
+      counts: people.countStages(inPosition),
+      positions: people.countPositions(list.filter(inStage)),
+      stores: people.countStores(
+        (everywhere || list).filter((person) => inStage(person) && people.hasPosition(person, position)),
+        storesOf(allowed)
+      ),
       total: found.length,
       next_offset: offset + page.length < found.length ? offset + page.length : null,
       people: await presentAll(page)

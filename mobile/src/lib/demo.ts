@@ -12,10 +12,13 @@ const at = (days: number, hour: number) => miamiToIso(addDays(today(), days), ho
 
 const STORES: Record<string, { name: string; address: string }> = {
   campo: { name: 'New Campo Argentino', address: '' },
-  mexi: { name: 'Mexi Miami', address: '' },
-  yes: { name: 'Yes Cafe', address: '' },
-  yes_pizza: { name: 'Yes Pizza', address: '' },
+  yes_71: { name: 'Yes! Cafe – Miami Beach (71st St)', address: '' },
+  yes_pizza: { name: 'Yes! Cafe & Pizza (MiMo / 79th St)', address: '' },
+  mexi: { name: 'Mexi Cafe', address: '' },
 };
+/** Quien elige los dos Yes lleva una marca que no es un local, y sale al filtrar por cualquiera de ellos. */
+const BOTH = { key: 'yes', name: 'Yes! Cafe (los dos)', stores: ['yes_71', 'yes_pizza'] };
+const inStore = (p: Person, store: string) => !store || p.brand_key === store || (p.brand_key === BOTH.key && BOTH.stores.includes(store));
 const prefs: Record<PushKind, boolean> = { applications: true, interviews: true, messages: true };
 const me: Me = {
   user: { email: 'demo@example.com', role: 'admin', photo_url: '', all_brands: true },
@@ -31,40 +34,61 @@ const talk = (minAgo: number, score: number, summary: string, extra: Partial<Int
 });
 type Extra = Partial<FullPerson> & { talk?: Interview };
 let last = 0;
-function person(name: string, brand_key: string, role_name: string, stage: Stage, applied: number, { talk: interview, ...extra }: Extra = {}): FullPerson {
+function person(name: string, brand_key: string, roles: string, stage: Stage, applied: number, { talk: interview, ...extra }: Extra = {}): FullPerson {
   last += 1;
   const id = `demo-${last}`;
+  const positions = roles.split(', ');
+  const [role_name] = positions;
   return {
-    id, ids: [id], name, phone: `+1305555${String(100 + last).padStart(4, '0')}`, brand_key, brand_name: STORES[brand_key].name, role: role_name, role_name, photo_url: '', source_name: ['Página de empleos', 'Indeed', 'Google', 'Facebook'][last % 4],
+    id, ids: [id], name, phone: `+1305555${String(100 + last).padStart(4, '0')}`, brand_key, brand_name: STORES[brand_key]?.name ?? BOTH.name, role: role_name, role_name, positions, photo_url: '', source_name: ['Página de empleos', 'Indeed', 'Google', 'Facebook'][last % 4],
     applied_at: iso(applied), times_applied: 1, stage, decision: '', onboarding_id: '', scheduled_call_at: '', trial_at: '', trial_state: '', has_text: true, call_id: id, calls: interview ? 1 : 0, last_call_at: interview?.at || '', last_outcome: '',
     interview_id: interview?.id || '', interview_at: interview?.at || '', score: interview?.score ?? null, recommendation: interview?.recommendation || '', in_call: '', cv_url: '', custom_question: '', interviews: interview ? [interview] : [],
-    cv_text: `${name}\n${role_name}\n\nExperiencia\n2023 a 2026: ${role_name} en un restaurante de Brickell. Atención de hasta 12 mesas, apertura y cierre.\n2021 a 2023: Ayudante en una cafetería de Doral.\n\nIdiomas\nEspañol nativo, inglés conversacional.\n\nDisponibilidad\nTiempo completo, incluidos fines de semana.`, ...extra,
+    cv_text: stage === 'nuevo' ? `Name: ${name}\nEmail: ${name.split(' ')[0].toLowerCase()}@example.com\nPhone: 305555${String(100 + last).padStart(4, '0')}\nRoles: ${roles}\nReferred by: nobody\nAnswers:\n- ¿Cuánta experiencia tenés?: Dos años en un restaurante de Brickell\n- ¿Qué días podés trabajar?: De martes a domingo\n- ¿Cuándo podés empezar?: Esta semana` : `${name}\n${role_name}\n\nExperiencia\n2023 a 2026: ${role_name} en un restaurante de Brickell. Atención de hasta 12 mesas, apertura y cierre.\n2021 a 2023: Ayudante en una cafetería de Doral.\n\nIdiomas\nEspañol nativo, inglés conversacional.\n\nDisponibilidad\nTiempo completo, incluidos fines de semana.`, ...extra,
   };
 }
 
+/** Los de semanas anteriores: con pocos no se nota si los filtros sirven. */
+function crowd(): FullPerson[] {
+  const first = ['Agustina', 'Hernán', 'Rocío', 'Emilio', 'Natalia', 'Sergio', 'Daniela', 'Iván', 'Pilar', 'Óscar', 'Micaela'];
+  const family = ['Acosta', 'Benítez', 'Cabrera', 'Domínguez', 'Escobar', 'Figueroa', 'Godoy'];
+  const where = ['campo', 'campo', 'yes_71', 'campo', 'yes_pizza', 'campo', 'mexi', 'campo', 'yes'];
+  const jobs: Record<string, string[]> = { campo: ['Server / Runner', 'Cocinero', 'Hostess', 'Lavaplatos', 'Prep cook', 'Cocinero, Prep cook'], mexi: ['Cocinero', 'Food truck', 'Caja / Front'], other: ['Caja / Front', 'Cocinero', 'Pizzero', 'Prep cook', 'Caja / Front, Prep cook'] };
+  const stages: Stage[] = ['nuevo', 'no_contesto', 'descartado', 'nuevo', 'entrevistado', 'no_contesto', 'descartado', 'nuevo'];
+  return Array.from({ length: 77 }, (_, i) => {
+    const [store, stage, ago] = [where[i % where.length], stages[i % stages.length], (3 + i * 1.7) * DAY];
+    const roles = jobs[store] ?? jobs.other;
+    return person(`${first[i % first.length]} ${family[i % family.length]}`, store, roles[i % roles.length], stage, ago, {
+      ...(stage === 'entrevistado' ? { talk: talk(ago - 5 * HOUR - i, 45 + ((i * 7) % 50), 'Contestó todo y tiene experiencia en cocina y salón.', { availability: 'Tiempo completo' }) } : null),
+      ...(stage === 'no_contesto' ? { calls: 1, last_call_at: iso(ago - 6 * HOUR), last_outcome: 'No contestó' } : null),
+      ...(stage === 'descartado' ? { decision: 'declined' } : null),
+    });
+  });
+}
+
 const people: FullPerson[] = [
-  person('Lucía Fernández', 'campo', 'Camarera', 'nuevo', 18),
-  person('Mateo Rojas', 'mexi', 'Cocinero', 'nuevo', 52),
-  person('Valentina Suárez', 'yes', 'Barista', 'nuevo', 3 * HOUR),
+  person('Lucía Fernández', 'campo', 'Server / Runner', 'nuevo', 18, { cv_url: 'https://example.com/cv.pdf' }),
+  person('Mateo Rojas', 'mexi', 'Cocinero, Lavaplatos', 'nuevo', 52),
+  person('Valentina Suárez', 'yes', 'Caja / Front', 'nuevo', 3 * HOUR),
   person('Diego Paredes', 'yes_pizza', 'Pizzero', 'nuevo', 7 * HOUR, { times_applied: 2 }),
   person('Camila Ortiz', 'campo', 'Hostess', 'nuevo', 26 * HOUR),
   person('Andrés Molina', 'mexi', 'Lavaplatos', 'nuevo', 40 * HOUR, { scheduled_call_at: miamiToIso(today(), Math.min(23 * 60 + 30, minutesNow() + 90)) }),
-  person('Ana Beltrán', 'campo', 'Camarera', 'entrevistado', 2 * DAY, { talk: talk(95, 92, 'Muy buena onda y clara al hablar. Tres años en salón en Brickell, maneja 12 mesas y vinos. Puede empezar esta semana.', { experience: 'Tres años en salón y barra en Brickell', area: 'Little Havana', availability: 'Martes a domingo, cualquier horario', salary: '$16 la hora más propinas', english: 'fluent', english_detail: 'Habló en inglés sin trabarse' }) }),
+  person('Ana Beltrán', 'campo', 'Server / Runner', 'entrevistado', 2 * DAY, { talk: talk(95, 92, 'Muy buena onda y clara al hablar. Tres años en salón en Brickell, maneja 12 mesas y vinos. Puede empezar esta semana.', { experience: 'Tres años en salón y barra en Brickell', area: 'Little Havana', availability: 'Martes a domingo, cualquier horario', salary: '$16 la hora más propinas', english: 'fluent', english_detail: 'Habló en inglés sin trabarse' }) }),
   person('Joaquín Vera', 'yes_pizza', 'Pizzero', 'entrevistado', 2 * DAY, { talk: talk(5 * HOUR, 81, 'Trabajó con horno a leña y masa madre. Prolijo para contar cómo organiza la línea.', { experience: 'Cuatro años en pizzerías', area: 'North Beach', availability: 'Noches', salary: '$20 la hora', english: 'basic' }) }),
-  person('Sofía Ledesma', 'yes', 'Barista', 'entrevistado', 3 * DAY, { talk: talk(22 * HOUR, 64, 'Simpática, con poca experiencia en café. Estudia a la mañana y solo puede después de las 2.', { experience: 'Un verano en una heladería', area: 'Miami Beach', availability: 'De 2 pm al cierre', english: 'conversational' }) }),
+  person('Sofía Ledesma', 'yes_71', 'Caja / Front', 'entrevistado', 3 * DAY, { talk: talk(22 * HOUR, 64, 'Simpática, con poca experiencia en café. Estudia a la mañana y solo puede después de las 2.', { experience: 'Un verano en una heladería', area: 'Miami Beach', availability: 'De 2 pm al cierre', english: 'conversational' }) }),
   person('Bruno Salas', 'mexi', 'Cocinero', 'entrevistado', 4 * DAY, { talk: talk(30 * HOUR, 41, 'Respondió corto y no pudo explicar su experiencia. No tiene cómo llegar a la noche.', { experience: 'Dice un año, sin detalles', area: 'Homestead', availability: 'Solo mañanas', english: 'none', mobility: 'no' }) }),
-  person('Martina Gómez', 'campo', 'Camarera', 'aprobado', 5 * DAY, { decision: 'approved', trial_at: at(0, 23.5), trial_state: 'agendada', talk: talk(2 * DAY, 88, 'Excelente trato y experiencia en parrilla argentina.', { experience: 'Dos años en una parrilla de Doral', availability: 'Tiempo completo', english: 'conversational' }) }),
+  person('Martina Gómez', 'campo', 'Server / Runner', 'aprobado', 5 * DAY, { decision: 'approved', trial_at: at(0, 23.5), trial_state: 'agendada', talk: talk(2 * DAY, 88, 'Excelente trato y experiencia en parrilla argentina.', { experience: 'Dos años en una parrilla de Doral', availability: 'Tiempo completo', english: 'conversational' }) }),
   person('Tomás Aguirre', 'mexi', 'Bartender', 'aprobado', 6 * DAY, { decision: 'approved', trial_at: at(1, 17), trial_state: 'agendada', talk: talk(3 * DAY, 79, 'Conoce coctelería mexicana y trabaja rápido.', { experience: 'Barra de hotel, tres años', availability: 'Noches y fines de semana' }) }),
-  person('Paula Ibarra', 'yes', 'Cajera', 'aprobado', 7 * DAY, { decision: 'approved', trial_at: at(-1, 10), trial_state: 'por_decidir', talk: talk(4 * DAY, 84, 'Ordenada, con buen manejo de caja y de Toast.', { experience: 'Caja en un supermercado y en un café', availability: 'Mañanas' }) }),
+  person('Paula Ibarra', 'yes_71', 'Caja / Front', 'aprobado', 7 * DAY, { decision: 'approved', trial_at: at(-1, 10), trial_state: 'por_decidir', talk: talk(4 * DAY, 84, 'Ordenada, con buen manejo de caja y de Toast.', { experience: 'Caja en un supermercado y en un café', availability: 'Mañanas' }) }),
   person('Nicolás Duarte', 'campo', 'Parrillero', 'aprobado', 6 * DAY, { decision: 'approved', talk: talk(3 * DAY, 90, 'Diez años de parrilla. Habla con mucha seguridad.', { experience: 'Diez años en parrilla', salary: '$24 la hora' }) }),
-  person('Julieta Campos', 'yes_pizza', 'Cajera', 'no_contesto', 2 * DAY, { calls: 2, last_call_at: iso(20 * HOUR), last_outcome: 'No contestó' }),
-  person('Ramiro Quiroga', 'mexi', 'Runner', 'no_contesto', 3 * DAY, { calls: 1, last_call_at: iso(26 * HOUR), last_outcome: 'Buzón de voz' }),
-  person('Elena Prado', 'yes', 'Barista', 'indeciso', 8 * DAY, { decision: 'maybe', talk: talk(6 * DAY, 68, 'Buena actitud. Dudó con los fines de semana.', { availability: 'Lunes a viernes' }) }),
-  person('Carolina Méndez', 'campo', 'Camarera', 'contratado', 16 * DAY, { decision: 'hired', onboarding_id: 'ingreso-1', trial_at: at(-9, 18), trial_state: 'cerrada', talk: talk(13 * DAY, 91, 'Gran presencia y mucha experiencia.', {}) }),
+  person('Julieta Campos', 'yes_pizza', 'Caja / Front', 'no_contesto', 2 * DAY, { calls: 2, last_call_at: iso(20 * HOUR), last_outcome: 'No contestó' }),
+  person('Ramiro Quiroga', 'mexi', 'Server / Runner', 'no_contesto', 3 * DAY, { calls: 1, last_call_at: iso(26 * HOUR), last_outcome: 'Buzón de voz' }),
+  person('Elena Prado', 'yes_71', 'Caja / Front', 'indeciso', 8 * DAY, { decision: 'maybe', talk: talk(6 * DAY, 68, 'Buena actitud. Dudó con los fines de semana.', { availability: 'Lunes a viernes' }) }),
+  person('Carolina Méndez', 'campo', 'Server / Runner', 'contratado', 16 * DAY, { decision: 'hired', onboarding_id: 'ingreso-1', trial_at: at(-9, 18), trial_state: 'cerrada', talk: talk(13 * DAY, 91, 'Gran presencia y mucha experiencia.', {}) }),
   person('Facundo Ríos', 'mexi', 'Cocinero', 'contratado', 20 * DAY, { decision: 'hired', onboarding_id: 'ingreso-2', trial_at: at(-12, 16), trial_state: 'cerrada', talk: talk(17 * DAY, 77, 'Rápido y prolijo.', {}) }),
-  person('Irina Soto', 'yes', 'Barista', 'contratado', 24 * DAY, { decision: 'hired', onboarding_id: 'ingreso-3', talk: talk(21 * DAY, 86, 'Latte art y muy buen inglés.', {}) }),
+  person('Irina Soto', 'yes_71', 'Caja / Front', 'contratado', 24 * DAY, { decision: 'hired', onboarding_id: 'ingreso-3', talk: talk(21 * DAY, 86, 'Latte art y muy buen inglés.', {}) }),
   person('Gabriel Núñez', 'yes_pizza', 'Delivery', 'contratado', 9 * DAY, { decision: 'hired', talk: talk(8 * DAY, 74, 'Tiene auto y conoce la zona.', {}) }),
   person('Pedro Lagos', 'campo', 'Lavaplatos', 'descartado', 10 * DAY, { decision: 'declined', talk: talk(9 * DAY, 35, 'No puede ninguna noche ni fin de semana.', {}) }),
+  ...crowd(),
 ];
 const find = (id: string) => people.find((p) => p.ids.includes(id));
 const byName = (name: string) => people.find((p) => p.name === name)!;
@@ -99,14 +123,16 @@ const entries: Onboarding[] = [
 
 const plain = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const matches = (text: string, q: string) => plain(text).includes(plain(q.trim())) || (/^\d{3,}$/.test(q.replace(/\D/g, '')) && text.replace(/\D/g, '').includes(q.replace(/\D/g, '')));
+const slug = (name: string) => plain(name).replace(/[^a-z]+/g, '_');
 const inTrial = (p: Person) => ['agendada', 'por_decidir', 'en_espera'].includes(p.trial_state);
 const isIn = (p: Person, f: Filter) => f === 'todos' || (f === 'prueba' ? inTrial(p) : p.stage === f);
 const FILTERS: Filter[] = ['nuevo', 'no_contesto', 'entrevistado', 'aprobado', 'indeciso', 'contratado', 'descartado', 'prueba', 'todos'];
 
 function todayData(): Today {
   const section = (list: Person[]) => ({ total: list.length, people: list });
-  const nuevos = people.filter((p) => p.stage === 'nuevo');
-  const entrevistas = people.filter((p) => p.stage === 'entrevistado' && !p.trial_at).sort((a, b) => (b.score || 0) - (a.score || 0));
+  const recent = (at: string, days: number) => at > iso(days * DAY);
+  const nuevos = people.filter((p) => p.stage === 'nuevo' && recent(p.applied_at, 14));
+  const entrevistas = people.filter((p) => p.stage === 'entrevistado' && !p.trial_at && recent(p.interview_at, 21)).sort((a, b) => (b.score || 0) - (a.score || 0));
   const hoy = people.filter((p) => p.trial_at && dayOf(p.trial_at) === today() && p.trial_state !== 'cerrada');
   const decidir = people.filter((p) => p.trial_state === 'por_decidir' && dayOf(p.trial_at) !== today());
   const unread = conversations('').filter((c) => c.waiting);
@@ -143,9 +169,18 @@ export async function demo(raw: string, options: { method?: string; body?: unkno
   if (path === '/app/push/prefs') { Object.assign(prefs, body.prefs); return ok({ prefs }); }
   if (path === '/app/today') return ok(todayData());
   if (path === '/app/people') {
-    const list = people.filter((p) => (!q.get('brand') || p.brand_key === q.get('brand')) && matches(`${p.name} ${p.role_name} ${p.phone}`, q.get('q') || '')).sort((a, b) => b.applied_at.localeCompare(a.applied_at));
-    const shown = list.filter((p) => isIn(p, (q.get('filter') || 'todos') as Filter));
-    return ok({ counts: Object.fromEntries(FILTERS.map((f) => [f, list.filter((p) => isIn(p, f)).length])), total: shown.length, next_offset: null, people: shown });
+    const [filter, brand, position, from] = [(q.get('filter') || 'todos') as Filter, q.get('brand') || '', q.get('position') || '', Number(q.get('offset') || 0)];
+    const found = people.filter((p) => matches(`${p.name} ${p.phone}`, q.get('q') || '')).sort((a, b) => b.applied_at.localeCompare(a.applied_at));
+    const does = (p: Person, key = position) => !key || p.positions.some((name) => slug(name) === key);
+    const shown = found.filter((p) => isIn(p, filter) && inStore(p, brand) && does(p));
+    if (filter === 'prueba') shown.sort((a, b) => a.trial_at.localeCompare(b.trial_at));
+    const near = found.filter((p) => isIn(p, filter) && inStore(p, brand));
+    return ok({
+      counts: Object.fromEntries(FILTERS.map((f) => [f, found.filter((p) => isIn(p, f) && inStore(p, brand) && does(p)).length])),
+      positions: [...new Set(near.flatMap((p) => p.positions))].map((name) => ({ key: slug(name), name, count: near.filter((p) => does(p, slug(name))).length })).sort((a, b) => b.count - a.count),
+      stores: Object.fromEntries(Object.keys(STORES).map((key) => [key, found.filter((p) => isIn(p, filter) && inStore(p, key) && does(p)).length])),
+      total: shown.length, next_offset: from + 30 < shown.length ? from + 30 : null, people: shown.slice(from, from + 30),
+    });
   }
   if (path === '/app/conversations') return ok({ items: conversations(q.get('q') || '') });
   if (path === '/app/onboarding') return ok({ items: entries });

@@ -8,14 +8,14 @@ import { useMe } from '@/lib/session';
 import type { FullPerson, Interview } from '@/lib/types';
 import { useAction } from '@/lib/useAction';
 import { useData } from '@/lib/useData';
-import { RECOMMEND, facts, statusOf } from '@/lib/words';
+import { RECOMMEND, application, facts, positionsOf, statusOf } from '@/lib/words';
 import { Meter, Score } from '@/ui/charts';
 import { Face } from '@/ui/Face';
 import { Button, Card, Dock, Empty, Field, Icon, Loading, Notice, Pill, Txt, tap, type IconName } from '@/ui/kit';
 import { Player } from '@/ui/Player';
 import { Screen } from '@/ui/Screen';
 import { Sheet } from '@/ui/Sheet';
-import { brand, paper, night, space } from '@/ui/theme';
+import { brand, paper, space } from '@/ui/theme';
 import { When } from '@/ui/When';
 
 type SheetName = 'llamar' | 'llamar-hora' | 'prueba' | 'sin-prueba' | 'descartar' | 'papeles' | 'notas' | 'contratar';
@@ -51,6 +51,8 @@ export default function PersonScreen() {
   const [latest, ...older] = p.interviews;
   const scheduled = isAhead(p.scheduled_call_at);
   const canInterview = can.cvs_call && me.can_call && !!p.call_id && !!p.phone && !p.in_call;
+  /** Sin entrevista y sin nada decidido, lo primero es que HRBOT llame: va abajo, como botón principal. */
+  const askFirst = can.cvs_write && canInterview && !scheduled && !p.interview_id && !p.trial_state && ['nuevo', 'no_contesto', 'indeciso'].includes(p.stage);
   /** Hace algo, refresca la ficha y cierra la hoja solo si salió bien. */
   const go = async (key: string, work: () => Promise<unknown>, said: string) => {
     const ok = await run(key, work, said);
@@ -132,8 +134,7 @@ export default function PersonScreen() {
         ? <Pair>{hire}{drop}</Pair>
         : <><Button icon="calendar" label="Agendar la prueba" onPress={() => show('prueba')} /><Pair>{hire}{drop}</Pair></>;
     }
-    // Sin entrevista, lo primero es que HRBOT llame. Con entrevista (o si no se puede llamar), decidir.
-    if (!p.interview_id && canInterview && !scheduled) return <><Button icon="mic" label="Entrevistar con HRBOT" onPress={() => show('llamar')} /><Pair>{approve(false)}{drop}</Pair></>;
+    if (askFirst) return <><Button icon="mic" label="Entrevistar con HRBOT" onPress={() => show('llamar')} /><Pair>{approve(false)}{drop}</Pair></>;
     return <>{approve(true)}<Pair><Button look="soft" label="En duda" busy={busy === 'duda'} disabled={p.stage === 'indeciso'} style={{ flex: 1 }} onPress={() => void go('duda', () => act.decide(p, 'maybe'), 'Listo, quedó en duda.')} />{drop}</Pair></>;
   })();
 
@@ -141,19 +142,20 @@ export default function PersonScreen() {
   const said = failed && !sheet.open ? problem : done && !p.in_call ? <Notice tone={done.tone} icon={done.tone === 'good' ? 'checkmark-circle' : 'alert-circle'} text={done.text} /> : null;
 
   return (
-    <Screen title="" right={p.cv_url ? <Round icon="document-text-outline" label="Abrir el CV original" onPress={() => void Linking.openURL(p.cv_url)} /> : null}>
+    <Screen title="">
       <ScrollView contentContainerStyle={{ paddingHorizontal: space.lg, paddingBottom: space.xxl, gap: space.lg }}
         refreshControl={<RefreshControl refreshing={pulling} tintColor="#fff" onRefresh={async () => { setPulling(true); await refresh(); setPulling(false); }} />}>
         <View style={{ alignItems: 'center', gap: space.sm }}>
           <Face name={name} photo={p.photo_url} brand={p.brand_key} size={104} />
           <Txt kind="title" accessibilityRole="header" style={{ textAlign: 'center', marginTop: space.xs }}>{name}</Txt>
-          <Txt color="muted" style={{ textAlign: 'center' }}>{[p.role_name, p.brand_name].filter(Boolean).join(' · ')}</Txt>
+          <Txt color="muted" style={{ textAlign: 'center' }}>{[positionsOf(p), p.brand_name].filter(Boolean).join(' · ')}</Txt>
           <View style={{ alignSelf: 'center' }}><Pill {...status} /></View>
         </View>
-        <View style={{ flexDirection: 'row', justifyContent: 'center', gap: space.xl }}>
+        <View style={{ flexDirection: 'row', justifyContent: 'center', gap: space.md }}>
           <Quick icon="call" label="Llamar" off={!p.phone} onPress={() => void Linking.openURL(`tel:${p.phone}`)} />
           <Quick icon="chatbubble" label="Mensaje" off={!p.phone} onPress={() => router.push({ pathname: '/chat/[phone]', params: { phone: p.phone } })} />
-          {can.cvs_call ? <Quick icon="mic" label="Entrevista" off={!canInterview} onPress={() => show('llamar')} /> : null}
+          <Quick icon="document-text" label={p.cv_url ? 'CV' : 'Sin CV'} off={!p.cv_url} onPress={() => void Linking.openURL(p.cv_url)} />
+          {can.cvs_call && !askFirst ? <Quick icon="mic" label="Entrevista" off={!canInterview} onPress={() => show('llamar')} /> : null}
         </View>
 
         {error ? <Notice text={error} action={{ label: 'Reintentar', onPress: refresh }} /> : null}
@@ -173,13 +175,9 @@ export default function PersonScreen() {
           ] : []} />
         ) : null}
 
-        {latest ? <Talk interview={latest} canHear={can.calls_audio} canNote={can.calls_notes} onNotes={() => show('notas')} /> : p.in_call ? null : (
-          <Card style={{ alignItems: 'center', paddingVertical: space.xl }}>
-            <Icon name="mic-outline" size={34} color="accent" />
-            <Txt kind="heading" style={{ textAlign: 'center' }}>{p.stage === 'no_contesto' ? 'Todavía no hubo entrevista' : 'Sin entrevista todavía'}</Txt>
-            <Txt color="muted" style={{ textAlign: 'center' }}>{p.stage === 'no_contesto' ? `${p.last_outcome}. Se llamó ${plural(p.calls, 'vez', 'veces')}, la última ${ago(p.last_call_at)}.` : `HRBOT puede llamar a ${first} y hacerle las preguntas del puesto.`}</Txt>
-          </Card>
-        )}
+        {p.stage === 'no_contesto' && !p.in_call ? <Plan icon="call" title={`HRBOT llamó ${plural(p.calls, 'vez', 'veces')}`} text={`La última vez, ${ago(p.last_call_at)}.`} /> : null}
+
+        {latest ? <Talk interview={latest} canHear={can.calls_audio} canNote={can.calls_notes} onNotes={() => show('notas')} /> : null}
 
         <About person={p} />
         {older.length ? <Card><Txt kind="heading" accessibilityRole="header">Llamadas anteriores</Txt>{older.map((i) => (
@@ -200,9 +198,6 @@ export default function PersonScreen() {
 
 const Pair = ({ children }: { children: ReactNode }) => <View style={{ flexDirection: 'row', gap: 10 }}>{children}</View>;
 
-function Round({ icon, label, onPress }: { icon: IconName; label: string; onPress: () => void }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={() => { tap(); onPress(); }} style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}><View style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: night.sunk, alignItems: 'center', justifyContent: 'center' }}><Icon name={icon} size={20} /></View></Pressable>;
-}
 function Quick({ icon, label, onPress, off }: { icon: IconName; label: string; onPress: () => void; off?: boolean }) {
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: !!off }} disabled={off} onPress={() => { tap(); onPress(); }} style={({ pressed }) => ({ alignItems: 'center', gap: 7, minWidth: 74, opacity: off ? 0.4 : 1, transform: [{ scale: pressed ? 0.94 : 1 }] })}>
@@ -227,6 +222,7 @@ function Plan({ icon, title, text, actions = [] }: { icon: IconName; title: stri
 
 function Talk({ interview: i, canHear, canNote, onNotes }: { interview: Interview; canHear: boolean; canNote: boolean; onNotes: () => void }) {
   const said = facts(i);
+  const traits = i.warmth != null || i.fluency != null;
   const advice = RECOMMEND[i.recommendation];
   return (
     <>
@@ -240,15 +236,20 @@ function Talk({ interview: i, canHear, canNote, onNotes }: { interview: Intervie
           </View>
         </View>
         {i.summary ? <Txt>{i.summary}</Txt> : i.outcome ? <Txt color="muted">{i.outcome}</Txt> : null}
-        {i.warmth != null || i.fluency != null ? (
-          <View style={{ flexDirection: 'row', gap: space.lg }}>
-            {i.warmth != null ? <Trait label="Calidez" value={i.warmth} /> : null}
-            {i.fluency != null ? <Trait label="Fluidez al hablar" value={i.fluency} /> : null}
-          </View>
-        ) : null}
         {i.has_audio && canHear ? <Player callId={i.id} seconds={i.duration_sec} /> : null}
       </Card>
-      {said.length ? <Card style={{ gap: 14 }}><Txt kind="heading" accessibilityRole="header">Lo que contó</Txt>{said.map((f) => <View key={f.label} style={{ gap: 1 }}><Txt kind="small" color="muted" style={{ fontWeight: '600' }}>{f.label}</Txt><Txt>{f.value}</Txt></View>)}</Card> : null}
+      {said.length || traits ? (
+        <Card style={{ gap: 14 }}>
+          <Txt kind="heading" accessibilityRole="header">Lo que contó</Txt>
+          {said.map((f) => <View key={f.label} style={{ gap: 1 }}><Txt kind="small" color="muted" style={{ fontWeight: '600' }}>{f.label}</Txt><Txt>{f.value}</Txt></View>)}
+          {traits ? (
+            <View style={{ flexDirection: 'row', gap: space.lg }}>
+              {i.warmth != null ? <Trait label="Calidez" value={i.warmth} /> : null}
+              {i.fluency != null ? <Trait label="Fluidez al hablar" value={i.fluency} /> : null}
+            </View>
+          ) : null}
+        </Card>
+      ) : null}
       {canNote ? (
         <Card onPress={onNotes} label={i.notes ? 'Cambiar la nota' : 'Agregar una nota'} style={{ flexDirection: 'row', alignItems: 'center' }}>
           <Icon name="create-outline" size={22} color="accent" />
@@ -265,7 +266,7 @@ function Trait({ label, value }: { label: string; value: number }) {
 
 function About({ person: p }: { person: FullPerson }) {
   const [whole, setWhole] = useState(false);
-  const text = p.cv_text.trim();
+  const text = application(p.cv_text);
   const long = text.length > 320;
   return (
     <Card style={{ gap: 14 }}>
@@ -282,7 +283,6 @@ function About({ person: p }: { person: FullPerson }) {
           {long ? <Pressable accessibilityRole="button" onPress={() => { tap(); setWhole(!whole); }} hitSlop={8} style={{ minHeight: 32, justifyContent: 'center' }}><Txt kind="small" color="accent" style={{ fontWeight: '700' }}>{whole ? 'Ver menos' : 'Leer todo'}</Txt></Pressable> : null}
         </View>
       ) : null}
-      {p.cv_url ? <Button look="soft" icon="document-text-outline" label="Abrir el CV" onPress={() => void Linking.openURL(p.cv_url)} /> : null}
     </Card>
   );
 }

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { ago, clock, date, dayName, dayOf, firstName, hourLabel, initials, isAhead, lasted, mdy, miamiToIso, phone, shortLinks, stamp, when } from '../src/lib/format.ts';
+import { ago, batch, clock, date, dayName, dayOf, firstName, hourLabel, initials, isAhead, lasted, mdy, miamiToIso, phone, shortLinks, stamp, when } from '../src/lib/format.ts';
 import { targetFor } from '../src/lib/links.ts';
 import { nextDays, slots } from '../src/lib/slots.ts';
 import { VERSIONS } from '../src/lib/versions.ts';
-import { FILTERS, STAGES, errorFor, facts, scoreTone, statusOf } from '../src/lib/words.ts';
+import { FILTERS, STAGES, application, errorFor, facts, placeOf, positionsOf, scoreTone, statusOf } from '../src/lib/words.ts';
 
 const json = (path: string) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
 // Martes 12/22/2026, 5:20 pm en Miami.
@@ -76,7 +76,7 @@ test('un aviso solo abre pantallas de la app', () => {
   assert.deepEqual(targetFor({ kind: 'messages', phone: '+13055550123' }), { pathname: '/chat/[phone]', params: { phone: '+13055550123' } });
   assert.deepEqual(targetFor({ kind: 'messages', phone: '+13055550123' }, 'responder'), { pathname: '/chat/[phone]', params: { phone: '+13055550123', escribir: '1' } });
   assert.equal(targetFor({ kind: 'messages' }), '/mensajes');
-  assert.equal(targetFor({ kind: 'applications', person_id: '../../login' }), '/postulantes');
+  assert.equal(targetFor({ kind: 'applications', person_id: '../../login' }), '/');
   assert.equal(targetFor({ kind: 'messages', phone: 'javascript:alert(1)' }), '/mensajes');
   for (const odd of [null, undefined, {}, { kind: 'otra' }, { url: 'https://malo.com' }]) assert.equal(targetFor(odd), null);
   const ask = (data: object, button: string) => targetFor(data as Record<string, unknown>, button);
@@ -113,7 +113,7 @@ test('el estado que se muestra es el que pide una acción', () => {
   assert.equal(statusOf(person({ stage: 'aprobado', trial_state: 'por_decidir' })).text, '¿Cómo le fue?');
   assert.equal(statusOf(person({ stage: 'aprobado', trial_state: 'agendada', in_call: 'ringing' })).text, 'En llamada');
   assert.equal(statusOf(person({ stage: 'no_contesto', last_outcome: 'Buzón de voz' })).text, 'Buzón de voz');
-  for (const f of FILTERS) assert.ok(f.key === 'todos' || f.key === 'prueba' || STAGES[f.key], f.key);
+  for (const f of FILTERS) assert.ok(f.key === 'prueba' || STAGES[f.key], f.key);
   assert.deepEqual([90, 60, 20].map(scoreTone), ['good', 'warn', 'bad']);
 });
 
@@ -121,6 +121,22 @@ test('de la entrevista muestra solo lo que se sabe', () => {
   const nothing: any = { experience: '', availability: '', english: 'unknown', english_detail: '', salary: '', area: '', mobility: 'unknown', stay_plan: 'unknown', stay_detail: '' };
   assert.deepEqual(facts(nothing), []);
   assert.deepEqual(facts({ ...nothing, english: 'fluent', mobility: 'no' }), [{ label: 'Inglés', value: 'Fluido' }, { label: 'Cómo llega', value: 'Se le complica' }]);
+});
+
+test('la lista se parte por cuándo se postularon, con el día de Miami', () => {
+  const at = ['2026-12-22T22:00:00Z', '2026-12-22T04:00:00Z', '2026-12-17T20:00:00Z', '2026-12-15T20:00:00Z'];
+  assert.deepEqual(at.map((iso) => batch(iso, NOW)), ['Hoy', 'Ayer', 'Últimos 7 días', 'Antes']);
+});
+
+test('los puestos y lo que llenó al postularse se leen sin repetir', () => {
+  assert.equal(positionsOf(person({ role: 'Cook', role_name: 'Cook', positions: ['Cocinero', 'Lavaplatos'] })), 'Cocinero, Lavaplatos');
+  assert.equal(positionsOf(person({ role: 'Cook', role_name: 'Cook' })), 'Cook');
+  assert.equal(positionsOf(person({ role: '', role_name: 'rol', positions: [] })), '');
+  assert.deepEqual(['Yes! Cafe & Pizza (MiMo / 79th St)', 'Yes! Cafe (los dos)', 'Campo', ''].map(placeOf), ['Yes! Cafe & Pizza', 'Yes! Cafe (los dos)', 'Campo', '']);
+  const sent = (places: string, by: string) => `Name: Ana\nEmail: ana@prueba.test\nPhone: 3055550123\nRoles: Cook\nLocations: ${places}\nReferred by: ${by}\nAnswers:\n- ¿Experiencia?: 2 años`;
+  assert.equal(application(sent('Campo', 'nobody')), 'Correo: ana@prueba.test\n¿Experiencia? 2 años');
+  assert.equal(application(sent('Yes 71, Yes Pizza', 'Luis')), 'Correo: ana@prueba.test\nLocales: Yes 71, Yes Pizza\nReferido por Luis\n¿Experiencia? 2 años');
+  assert.equal(application('Ana\nPhone: 1\n- Caja'), 'Ana\nPhone: 1\n- Caja');
 });
 
 test('un error raro del servidor no se muestra crudo', () => {

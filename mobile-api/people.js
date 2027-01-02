@@ -7,6 +7,7 @@
 // a todas sus postulaciones (ids).
 
 const { keysOf } = require("../lib/shared-stores");
+const { positionsOf } = require("./positions");
 
 const TIMEZONE = "America/New_York";
 const DAY_MS = 86400000;
@@ -22,6 +23,10 @@ const MESSAGE_DAYS = 14;
 
 const STAGES = ["nuevo", "no_contesto", "entrevistado", "aprobado", "indeciso", "contratado", "descartado"];
 const FILTERS = [...STAGES, "prueba", "todos"];
+
+// Los puestos que marcó en la página de empleos: el encabezado que arma buildCvText en portal/index.js.
+// Atado al principio para no confundirlo con algo que diga un CV.
+const CHOSEN = String.raw`^Name: [^\n]*\n(?:Email: [^\n]*\n)?(?:Phone: [^\n]*\n)?Roles: ([^\n]*)`;
 
 const OUTCOME_TEXT = {
   NO_ANSWER: "No contestó",
@@ -146,6 +151,7 @@ function buildPeople(rows, calls, { now = Date.now(), active = null } = {}) {
       brand_key: latest.brand_key || "",
       role: latest.role || "",
       role_key: latest.role_key || "",
+      positions: positionsOf(group.rows),
       photo: pick("cv_photo_url"),
       source: latest.source || "",
       applied_at: iso(latest.created_at),
@@ -187,6 +193,28 @@ function countStages(people) {
     for (const filter of FILTERS) if (matchesFilter(person, filter)) counts[filter] += 1;
   }
   return counts;
+}
+
+const hasPosition = (person, key) => !key || person.positions.some((position) => position.key === key);
+
+// Cuántas personas hay de cada puesto, de más a menos. Quien marcó dos puestos cuenta en los dos, porque sale en los dos.
+function countPositions(people) {
+  const found = new Map();
+  for (const { key, name } of people.flatMap((person) => person.positions)) {
+    if (!found.has(key)) found.set(key, { key, name, count: 0 });
+    found.get(key).count += 1;
+  }
+  return [...found.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+// Cuántas hay en cada local. Quien eligió los dos Yes cuenta en los dos, igual que al filtrar.
+function countStores(people, stores) {
+  return Object.fromEntries(
+    stores.map((store) => {
+      const keys = keysOf(store);
+      return [store, people.filter((person) => keys.includes(person.brand_key)).length];
+    })
+  );
 }
 
 function within(value, days, now) {
@@ -274,7 +302,7 @@ function createPeopleReader({ query, collectActiveCalls, attachActiveCall }) {
       `SELECT id, created_at, brand, brand_key, role, role_key, applicant, phone, cv_photo_url,
               (COALESCE(cv_text, '') <> '') AS has_text,
               scheduled_call_at, trial_at, trial_follow_up_status, trial_follow_up_at,
-              decision, onboarding_id, source
+              decision, onboarding_id, source, substring(cv_text from '${CHOSEN}') AS chosen
        FROM cvs
        ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
        ORDER BY created_at DESC, id
@@ -332,9 +360,12 @@ module.exports = {
   OUTCOME_TEXT,
   buildPeople,
   buildToday,
+  countPositions,
   countStages,
+  countStores,
   createPeopleReader,
   dayKey,
+  hasPosition,
   iso,
   matchesFilter,
   within

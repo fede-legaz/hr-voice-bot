@@ -1,5 +1,5 @@
 /** A dónde lleva tocar un aviso. Del aviso solo se usan estos tres datos y se revisan: nunca abre una dirección que venga adentro. */
-export type Target = { pathname: '/persona/[id]'; params: { id: string; abrir?: Ask } } | { pathname: '/chat/[phone]'; params: { phone: string; escribir?: '1' } } | '/postulantes' | '/mensajes';
+export type Target = { pathname: '/persona/[id]'; params: { id: string; abrir?: Ask } } | { pathname: '/chat/[phone]'; params: { phone: string; escribir?: '1' } } | '/' | '/mensajes';
 
 /** Lo que se abre solo al llegar a la ficha. */
 export type Ask = 'llamar' | 'llamar-hora';
@@ -17,6 +17,6 @@ export function targetFor(data: Record<string, unknown> | null | undefined, butt
   const ask = ASKS[button];
   if (person && ask) return { pathname: '/persona/[id]', params: { id: person, abrir: ask } };
   if (kind === 'messages') return phone ? { pathname: '/chat/[phone]', params: button === 'responder' ? { phone, escribir: '1' } : { phone } } : '/mensajes';
-  if (kind === 'applications' || kind === 'interviews') return person ? { pathname: '/persona/[id]', params: { id: person } } : '/postulantes';
+  if (kind === 'applications' || kind === 'interviews') return person ? { pathname: '/persona/[id]', params: { id: person } } : '/';
   return null;
 }
